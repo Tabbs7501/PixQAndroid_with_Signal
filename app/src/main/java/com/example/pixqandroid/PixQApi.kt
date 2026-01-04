@@ -11,10 +11,6 @@ import java.nio.charset.Charset
 /**
  * PixQApi.kt
  *
- * ✅ Fixes your current errors:
- * - PixQApi no longer tries to access samplePosts/sampleFriends/etc from MainActivity (which were private).
- * - This file contains its OWN fallback sample data, so it compiles cleanly.
- *
  * IMPORTANT:
  * - Set PIXQ_BASE_URL to your Replit backend base (NO trailing slash).
  *   Example: "https://pixq-backend.yourname.repl.co"
@@ -26,12 +22,8 @@ object PixQApi {
     // ----------------------------
 
     // ✅ Put YOUR backend base URL here (no trailing slash)
-    const val PIXQ_BASE_URL =
-        "https://509a679c-d874-44b5-8df0-ee62289b76cf-00-2z8cbc1vywg1g.kirk.replit.dev:3000"
-
-
-
-
+    const val PIXQ_BASE_URL: String =
+        "https://509a679c-d874-44b5-8df0-ee62289b76cf-00-2z8cbc1vywg1g.kirk.replit.dev"
 
     // ----------------------------
     // Fallback sample data (kept inside this file to avoid visibility errors)
@@ -159,6 +151,8 @@ object PixQApi {
                 val o = arr.optJSONObject(i) ?: continue
 
                 val isVoice = o.optString("type", "text").equals("voice", ignoreCase = true)
+                val voiceId = o.optString("voiceId", "").takeIf { it.isNotBlank() }
+                val durationMs = o.optLong("durationMs", 0L)
 
                 out += if (isVoice) {
                     // We only store voice "meta" from backend; actual audio is local
@@ -167,8 +161,8 @@ object PixQApi {
                         fromMe = o.optBoolean("fromMe", false),
                         text = o.optString("text", "Voice Pix"),
                         time = o.optString("time", "Now"),
-                        audioPath = null,                 // backend doesn't send local path
-                        audioDurationSec = o.optInt("durationSec", 1),
+                        audioPath = voiceId?.let { localPathForVoice(it) },
+                        audioDurationSec = (durationMs / 1000).toInt().coerceAtLeast(1),
                         sync = MessageSync.SENT
                     )
                 } else {
@@ -302,5 +296,10 @@ object PixQApi {
             throw RuntimeException("Empty response (HTTP $code) for $path")
         }
         return text
+    }
+
+    // IMPORTANT: this must be outside httpRequest() (not nested inside it)
+    private fun localPathForVoice(voiceId: String): String {
+        return "/data/data/com.example.pixqandroid/files/voice_$voiceId.m4a"
     }
 }
