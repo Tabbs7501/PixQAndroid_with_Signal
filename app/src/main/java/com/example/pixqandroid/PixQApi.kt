@@ -1,8 +1,12 @@
 package com.example.pixqandroid
 
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -11,22 +15,28 @@ import java.nio.charset.Charset
 /**
  * PixQApi.kt
  *
+ * ✅ Keeps your existing API calls working (feed/friends/conversations)
+ * ✅ Adds "complete sync" building blocks for voice:
+ *    - uploadAudio(filePath) -> POST /upload/audio (multipart)
+ *    - sendVoiceMessage(...) -> POST /conversations/{id}/messages/voice
+ *    - getMessages(...) now prefers GET /conversations/{id}/messages
+ *
+ * ✅ Adds LOGS so we can see why "Not synced" happens.
+ *
  * IMPORTANT:
- * - Set PIXQ_BASE_URL to your Replit backend base (NO trailing slash).
- *   Example: "https://pixq-backend.yourname.repl.co"
+ * - PIXQ_BASE_URL must be your Replit backend base (NO trailing slash).
  */
 object PixQApi {
+
+    private const val TAG = "PixQApi"
 
     // ----------------------------
     // CONFIG
     // ----------------------------
-
-    // ✅ Put YOUR backend base URL here (no trailing slash)
-    const val PIXQ_BASE_URL: String =
-        "https://509a679c-d874-44b5-8df0-ee62289b76cf-00-2z8cbc1vywg1g.kirk.replit.dev"
+    const val PIXQ_BASE_URL = "https://nodejs--jteliteleveltra.replit.app"
 
     // ----------------------------
-    // Fallback sample data (kept inside this file to avoid visibility errors)
+    // Fallback sample data
     // ----------------------------
 
     private val fallbackPosts = listOf(
@@ -144,36 +154,58 @@ object PixQApi {
     // ----------------------------
 
     fun getMessages(conversationId: Int): List<ChatMessage> {
-        return try {
-            val arr = getJsonArray("/messages/$conversationId")
+        // 1) Try new route
+        try {
+            val arr = getJsonArray("/conversations/$conversationId/messages")
             val out = mutableListOf<ChatMessage>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
 
-                val isVoice = o.optString("type", "text").equals("voice", ignoreCase = true)
-                val voiceId = o.optString("voiceId", "").takeIf { it.isNotBlank() }
-                val durationMs = o.optLong("durationMs", 0L)
+                val type = o.optString("type", "text").lowercase()
+                val fromMe = o.optBoolean("fromMe", false)
+                val time = o.optString("time", "Now")
 
-                out += if (isVoice) {
-                    // We only store voice "meta" from backend; actual audio is local
-                    ChatMessage(
-                        id = o.optInt("id", i + 1),
-                        fromMe = o.optBoolean("fromMe", false),
-                        text = o.optString("text", "Voice Pix"),
-                        time = o.optString("time", "Now"),
-                        audioPath = voiceId?.let { localPathForVoice(it) },
-                        audioDurationSec = (durationMs / 1000).toInt().coerceAtLeast(1),
+                if (type == "voice") {
+                    out += ChatMessage(
+                        id = o.optLong("id", (i + 1).toLong()).toInt(),
+                        fromMe = fromMe,
+                        text = "Voice Pix",
+                        time = time,
+                        audioPath = null,
+                        audioDurationSec = o.optInt("durationSec", 1).coerceAtLeast(1),
                         sync = MessageSync.SENT
                     )
                 } else {
-                    ChatMessage(
-                        id = o.optInt("id", i + 1),
-                        fromMe = o.optBoolean("fromMe", false),
+                    out += ChatMessage(
+                        id = o.optLong("id", (i + 1).toLong()).toInt(),
+                        fromMe = fromMe,
                         text = o.optString("text", ""),
-                        time = o.optString("time", "Now"),
+                        time = time,
                         sync = MessageSync.SENT
                     )
                 }
+            }
+            if (out.isNotEmpty()) return out
+        } catch (_: Exception) {
+            // ignore and fall back
+        }
+
+        // 2) Try legacy demo route
+        return try {
+            val arr = getJsonArray("/messages")
+            val out = mutableListOf<ChatMessage>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val sender = o.optString("sender", "")
+                val text = o.optString("text", "")
+
+                out += ChatMessage(
+                    id = o.optInt("id", i + 1),
+                    fromMe = sender.equals("You", ignoreCase = true),
+                    text = text,
+                    time = "Now",
+                    sync = MessageSync.SENT
+                )
             }
             if (out.isEmpty()) fallbackMessages else out
         } catch (_: Exception) {
@@ -219,6 +251,102 @@ object PixQApi {
         }
     }
 
+    // ----------------------------
+    // ✅ COMPLETE VOICE SYNC HELPERS
+    // ----------------------------
+
+    fun uploadAudio(filePath: String): String? {
+        return try {
+            val file = File(filePath)
+            if (!file.exists() || file.length() <= 0L) {
+                Log.w(TAG, "uploadAudio: file missing/empty -> $filePath")
+                return null
+            }
+
+            val boundary = "----PixQBoundary${System.currentTimeMillis()}"
+            val url = URL("$PIXQ_BASE_URL/upload/audio")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 20_000
+                doInput = true
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+
+            Log.i(TAG, "uploadAudio: POST $url file=${file.name} bytes=${file.length()}")
+
+            DataOutputStream(conn.outputStream).use { out ->
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes(
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\n"
+                )
+                out.writeBytes("Content-Type: application/octet-stream\r\n")
+                out.writeBytes("\r\n")
+
+                FileInputStream(file).use { input ->
+                    val buffer = ByteArray(8 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                    }
+                }
+
+                out.writeBytes("\r\n")
+                out.writeBytes("--$boundary--\r\n")
+                out.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val txt = BufferedReader(InputStreamReader(stream)).use { it.readText() }
+
+            Log.i(TAG, "uploadAudio: HTTP $code body=$txt")
+
+            val obj = JSONObject(txt)
+            if (!obj.optBoolean("ok", false)) return null
+            obj.optString("filename", null)
+        } catch (e: Exception) {
+            Log.e(TAG, "uploadAudio: exception", e)
+            null
+        }
+    }
+
+    fun sendVoiceMessage(
+        conversationId: Int,
+        fromMe: Boolean,
+        voiceFilename: String,
+        durationSec: Int,
+        time: String
+    ): Boolean {
+        return try {
+            val body = JSONObject().apply {
+                put("fromMe", fromMe)
+                put("voiceFilename", voiceFilename)
+                put("durationSec", durationSec)
+                put("time", time)
+            }
+
+            Log.i(TAG, "sendVoiceMessage: POST /conversations/$conversationId/messages/voice filename=$voiceFilename")
+
+            val obj = postJson("/conversations/$conversationId/messages/voice", body)
+
+            Log.i(TAG, "sendVoiceMessage: response=$obj")
+
+            obj.optBoolean("ok", false)
+        } catch (e: Exception) {
+            Log.e(TAG, "sendVoiceMessage: exception", e)
+            false
+        }
+    }
+
+    // ----------------------------
+    // Nudges / Reports
+    // ----------------------------
+
     fun sendNudge(conversationId: Int): Boolean {
         return try {
             val obj = postJson("/nudge/$conversationId", JSONObject())
@@ -241,7 +369,7 @@ object PixQApi {
     }
 
     // ----------------------------
-    // HTTP helpers
+    // HTTP helpers (JSON)
     // ----------------------------
 
     private fun getJsonObject(path: String): JSONObject {
@@ -268,9 +396,7 @@ object PixQApi {
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             doInput = true
-            if (method == "POST") {
-                doOutput = true
-            }
+            if (method == "POST") doOutput = true
         }
 
         if (method == "POST" && body != null) {
@@ -283,23 +409,16 @@ object PixQApi {
 
         val result = StringBuilder()
         BufferedReader(InputStreamReader(stream)).use { br ->
-            var line: String?
             while (true) {
-                line = br.readLine() ?: break
+                val line = br.readLine() ?: break
                 result.append(line)
             }
         }
 
-        // If server returned non-2xx, still return body so caller can parse, but throw if empty.
         val text = result.toString()
         if (text.isBlank()) {
             throw RuntimeException("Empty response (HTTP $code) for $path")
         }
         return text
-    }
-
-    // IMPORTANT: this must be outside httpRequest() (not nested inside it)
-    private fun localPathForVoice(voiceId: String): String {
-        return "/data/data/com.example.pixqandroid/files/voice_$voiceId.m4a"
     }
 }
