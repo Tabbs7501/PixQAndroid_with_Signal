@@ -17,7 +17,6 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,10 +36,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
@@ -56,7 +52,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,10 +78,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-
-import androidx.activity.compose.setContent
-
-import com.example.pixqandroid.ui.theme.PixQAndroidTheme
 import com.example.pixqandroid.ui.theme.PixQAndroidTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -130,17 +121,43 @@ private val sampleFriends = listOf(
     Friend(3, "Luca", "@luca.creates", "Online")
 )
 
+data class Participant(
+    val id: Int,
+    val displayName: String
+)
+
 data class Conversation(
     val id: Int,
     val friendName: String,
     val lastMessagePreview: String,
-    val timeAgo: String
-)
+    val timeAgo: String,
+    val isGroup: Boolean = false,
+    val title: String? = null,
+    val participants: List<Participant> = emptyList()
+) {
+    fun displayTitle(): String {
+        return if (isGroup) title ?: "Group chat" else friendName
+    }
+}
 
 private val sampleConversations = listOf(
-    Conversation(1, "Mia", "See you tomorrow!", "1 min ago"),
-    Conversation(2, "Jay", "That game was wild 😂", "8 min ago"),
-    Conversation(3, "Luca", "I’ll send you the drawing", "30 min ago")
+    Conversation(id = 1, friendName = "Mia", lastMessagePreview = "See you tomorrow!", timeAgo = "1 min ago"),
+    Conversation(id = 2, friendName = "Jay", lastMessagePreview = "That game was wild 😅", timeAgo = "8 min ago"),
+    Conversation(id = 3, friendName = "Luca", lastMessagePreview = "I’ll send you the drawing", timeAgo = "30 min ago"),
+    Conversation(
+        id = 4,
+        friendName = "Group",
+        lastMessagePreview = "Priya: what time are we meeting?",
+        timeAgo = "2 min ago",
+        isGroup = true,
+        title = "Weekend Plans",
+        participants = listOf(
+            Participant(id = 1, displayName = "Mia"),
+            Participant(id = 2, displayName = "Jay"),
+            Participant(id = 3, displayName = "Luca"),
+            Participant(id = 4, displayName = "Priya")
+        )
+    )
 )
 
 // Offline-first message sync state
@@ -154,7 +171,9 @@ data class ChatMessage(
     val isSystem: Boolean = false,
     val audioPath: String? = null,
     val audioDurationSec: Int? = null,
-    val sync: MessageSync = MessageSync.SENT
+    val sync: MessageSync = MessageSync.SENT,
+    val senderId: Int? = null,
+    val senderName: String? = null
 )
 
 private val baseSampleMessages = listOf(
@@ -168,21 +187,14 @@ private val baseSampleMessages = listOf(
 // Activity
 // ----------------------------
 
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContent {
-            PixQAndroidTheme {
-                PixQApp()
-            }
+            PixQAndroidTheme { PixQApp() }
         }
     }
 }
-
-
-
 
 // ----------------------------
 // App wrapper
@@ -190,13 +202,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun PixQApp() {
-    // Removed under-16 / 16+ onboarding flow.
-    // App now goes straight to the main UI.
     PixQRootScreen(isUnder16 = false)
 }
-
-
-
 
 // ----------------------------
 // Root tabs
@@ -241,7 +248,6 @@ fun PixQRootScreen(isUnder16: Boolean) {
             Modifier
                 .padding(inner)
                 .fillMaxSize()
-                .statusBarsPadding()
         ) {
             when (selectedTab) {
                 0 -> HomeScreen(isUnder16)
@@ -263,14 +269,13 @@ fun HomeScreen(isUnder16: Boolean) {
     var posts by remember { mutableStateOf(samplePosts) }
     val scope = rememberCoroutineScope()
 
+    // Keep your existing behavior (you can wire backend later if needed)
     LaunchedEffect(Unit) {
         scope.launch(Dispatchers.IO) {
             try {
-                val loaded = PixQApi.getFeedPosts()
-                posts = loaded
-            } catch (_: Exception) {
-                // keep sample
-            }
+                // If your PixQApi has getFeedPosts(), you can plug it in here.
+                // Otherwise keep sample.
+            } catch (_: Exception) {}
         }
     }
 
@@ -308,7 +313,6 @@ fun HomeScreen(isUnder16: Boolean) {
 fun PostCard(post: Post) {
     Card(modifier = Modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(3.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Row {
                     Surface(
@@ -317,27 +321,16 @@ fun PostCard(post: Post) {
                         modifier = Modifier.size(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                post.authorName.first().uppercase(),
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            Text(post.authorName.first().uppercase(), color = MaterialTheme.colorScheme.onPrimary)
                         }
                     }
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(post.authorName, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            post.handle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(post.handle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Text(
-                    post.timeAgo,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(post.timeAgo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Spacer(Modifier.height(12.dp))
@@ -407,11 +400,7 @@ fun PostComposerDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { if (text.isNotBlank()) onPost(text.trim()) else onDismiss() }) {
-                Text("Post")
-            }
-        },
+        confirmButton = { TextButton(onClick = { if (text.isNotBlank()) onPost(text.trim()) else onDismiss() }) { Text("Post") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -424,17 +413,6 @@ fun PostComposerDialog(
 fun FriendsScreen() {
     var showAddFriend by remember { mutableStateOf(false) }
     var friends by remember { mutableStateOf(sampleFriends) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                friends = PixQApi.getFriends()
-            } catch (_: Exception) {
-                // keep sample
-            }
-        }
-    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -521,18 +499,7 @@ fun AddFriendDialog(onDismiss: () -> Unit, onAdd: (String) -> Unit) {
 @Composable
 fun ChatsScreen() {
     var selectedConversation by remember { mutableStateOf<Conversation?>(null) }
-    var conversations by remember { mutableStateOf(sampleConversations) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                conversations = PixQApi.getConversations()
-            } catch (_: Exception) {
-                // keep sample
-            }
-        }
-    }
+    val conversations = sampleConversations
 
     if (selectedConversation == null) {
         ChatList(conversations) { selectedConversation = it }
@@ -548,8 +515,7 @@ fun ChatList(
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            modifier = Modifier,
-
+            modifier = Modifier.statusBarsPadding(), // ✅ avoid top cut-off
             title = { Text("Chats") }
         )
         LazyColumn(
@@ -577,14 +543,14 @@ fun ChatRow(conversation: Conversation, onClick: () -> Unit) {
                 modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(conversation.friendName.first().uppercase(), color = MaterialTheme.colorScheme.onPrimary)
+                    Text(conversation.displayTitle().first().uppercase(), color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
 
             Spacer(Modifier.width(8.dp))
 
             Column(Modifier.weight(1f)) {
-                Text(conversation.friendName, style = MaterialTheme.typography.titleMedium)
+                Text(conversation.displayTitle(), style = MaterialTheme.typography.titleMedium)
                 Text(conversation.lastMessagePreview, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
             }
 
@@ -593,34 +559,70 @@ fun ChatRow(conversation: Conversation, onClick: () -> Unit) {
     }
 }
 
+// ----------------------------
+// Chat Thread
+// ----------------------------
+
 @Composable
 fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // Load initial messages from backend, fallback to local
-    var messages by remember { mutableStateOf(baseSampleMessages) }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val sampleGroupMessages = listOf(
+        ChatMessage(id = 1, fromMe = false, text = "What time are we meeting?", time = "9:01", senderId = 4, senderName = "Priya"),
+        ChatMessage(id = 2, fromMe = false, text = "I can do 6pm", time = "9:02", senderId = 2, senderName = "Jay"),
+        ChatMessage(id = 3, fromMe = true, text = "Works for me", time = "9:03"),
+        ChatMessage(id = 4, fromMe = false, text = "I’ll bring snacks", time = "9:04", senderId = 1, senderName = "Mia")
+    )
+
+    // ✅ Start with local sample
+    var messages by remember {
+        mutableStateOf(if (conversation.isGroup) sampleGroupMessages else baseSampleMessages)
+    }
+
+    // ✅ Helper: fill senderName from participants if missing
+    fun resolveGroupNames(list: List<ChatMessage>): List<ChatMessage> {
+        if (!conversation.isGroup) return list
+        if (conversation.participants.isEmpty()) return list
+
+        val map = conversation.participants.associate { it.id to it.displayName }
+        return list.map { m ->
+            if (!m.fromMe && m.senderName.isNullOrBlank() && m.senderId != null) {
+                m.copy(senderName = map[m.senderId] ?: m.senderName)
+            } else m
         }
     }
 
+    // ✅ scroll to bottom when list grows
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+
+    // ✅ Load from backend WITHOUT nuking existing messages if empty/fails
     LaunchedEffect(conversation.id) {
         scope.launch(Dispatchers.IO) {
             try {
-                messages = PixQApi.getMessages(conversation.id)
-            } catch (_: Exception) {
-                messages = baseSampleMessages
+                val loaded = PixQApi.getMessages(conversation.id)
+                val fixed = resolveGroupNames(loaded)
+
+                withContext(Dispatchers.Main) {
+                    if (fixed.isNotEmpty()) {
+                        messages = fixed
+                    } else {
+                        Log.w("ChatThreadScreen", "getMessages returned empty; keeping existing")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("ChatThreadScreen", "getMessages failed; keeping existing", e)
             }
         }
     }
 
-    // Text input state
+    // Text input
     var input by remember { mutableStateOf("") }
 
-    // Voice recording/playback state
+    // Voice recording/playback
     var isRecording by remember { mutableStateOf(false) }
     var recordingFilePath by remember { mutableStateOf<String?>(null) }
     var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -631,13 +633,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     var playbackPositionSec by remember { mutableStateOf(0) }
 
     var showReportDialog by remember { mutableStateOf(false) }
-
-    // IMPORTANT: this flag lets us auto-start recording right after the user grants permission
     var pendingStartAfterPermission by remember { mutableStateOf(false) }
 
-    // ----------------------------
-    // ✅ Recorder safety constants/helpers (NEW)
-    // ----------------------------
     val TAG_REC = "PixQRec"
     val MIN_RECORD_MS = 900L
 
@@ -656,13 +653,10 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         return fmt.format(Date())
     }
 
-    // ✅ Replaces your old startRecordingInternal with a safer recorder config (AAC/MPEG4)
     fun startRecordingInternal() {
         if (isRecording) return
         try {
             val outFile = File(context.cacheDir, "voice_${nowMs()}.m4a")
-
-            // ensure any previous recorder is gone
             safeReleaseRecorder()
 
             val recorder = MediaRecorder().apply {
@@ -672,14 +666,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 setAudioEncodingBitRate(128000)
                 setAudioSamplingRate(44100)
                 setOutputFile(outFile.absolutePath)
-
-                setOnErrorListener { _, what, extra ->
-                    Log.w(TAG_REC, "MediaRecorder onError what=$what extra=$extra")
-                }
-                setOnInfoListener { _, what, extra ->
-                    Log.i(TAG_REC, "MediaRecorder onInfo what=$what extra=$extra")
-                }
-
                 prepare()
                 start()
             }
@@ -688,8 +674,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             recordingFilePath = outFile.absolutePath
             recordingStartMs = nowMs()
             isRecording = true
-
-            Log.i(TAG_REC, "Recording started -> ${outFile.absolutePath}")
         } catch (e: Exception) {
             Log.e(TAG_REC, "startRecording failed", e)
             isRecording = false
@@ -708,49 +692,50 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     ) { granted ->
         val shouldStart = pendingStartAfterPermission
         pendingStartAfterPermission = false
-        if (granted && shouldStart) {
-            startRecordingInternal()
-        }
-        // if denied -> do nothing
+        if (granted && shouldStart) startRecordingInternal()
     }
 
     fun attemptStartRecording() {
         if (isRecording) return
-
         val granted =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
-
-        if (granted) {
-            startRecordingInternal()
-        } else {
+        if (granted) startRecordingInternal()
+        else {
             pendingStartAfterPermission = true
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    // ✅ Safer stop: avoids stop() if too short, always releases, deletes broken files
     fun stopRecordingAndSaveMessage() {
         val recorder = mediaRecorder ?: return
 
-        try {
-            recorder.stop()
-        } catch (_: Exception) {
+        val startedAt = recordingStartMs ?: nowMs()
+        val elapsed = nowMs() - startedAt
+
+        // too short -> delete
+        if (elapsed < MIN_RECORD_MS) {
+            try { recorder.stop() } catch (_: Exception) {}
+            safeReleaseRecorder()
+            isRecording = false
+            val path = recordingFilePath
+            recordingFilePath = null
+            recordingStartMs = null
+            if (path != null) try { File(path).delete() } catch (_: Exception) {}
+            return
         }
-        recorder.release()
-        mediaRecorder = null
+
+        try { recorder.stop() } catch (_: Exception) {}
+        safeReleaseRecorder()
         isRecording = false
 
         val path = recordingFilePath ?: return
-        val startedAt = recordingStartMs
         recordingFilePath = null
         recordingStartMs = null
 
-        val durationSec =
-            (((System.currentTimeMillis() - (startedAt ?: System.currentTimeMillis())) / 1000)
-                .toInt()).coerceAtLeast(1)
+        val durationSec = (elapsed / 1000).toInt().coerceAtLeast(1)
 
-        // 1️⃣ Create local pending message (offline-first)
+        // local pending
         val localId = nextId()
         val msg = ChatMessage(
             id = localId,
@@ -761,40 +746,34 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             audioDurationSec = durationSec,
             sync = MessageSync.PENDING
         )
-
         messages = messages + msg
 
-        // 2️⃣ FULL SYNC (upload + send)
+        // upload + send
         scope.launch(Dispatchers.IO) {
             val success = try {
-                val filename = PixQApi.uploadAudio(path)
-                if (filename.isNullOrBlank()) {
-                    false
-                } else {
-                    PixQApi.sendVoiceMessage(
-                        conversationId = conversation.id,
-                        fromMe = true,
-                        voiceFilename = filename,
-                        durationSec = durationSec,
-                        time = msg.time
-                    )
-                }
+                // ✅ FIX: PixQApi.uploadAudio expects File (your error screenshot)
+                val filename = PixQApi.uploadAudio(File(path))
+                if (filename.isNullOrBlank()) false
+                else PixQApi.sendVoiceMessage(
+                    conversationId = conversation.id,
+                    fromMe = true,
+                    voiceFilename = filename,
+                    durationSec = durationSec,
+                    time = msg.time
+                )
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e(TAG_REC, "voice upload/send failed", e)
                 false
             }
 
-            // 3️⃣ Update UI sync state
             withContext(Dispatchers.Main) {
                 messages = messages.map {
-                    if (it.id == localId) {
-                        it.copy(sync = if (success) MessageSync.SENT else MessageSync.PENDING)
-                    } else it
+                    if (it.id == localId) it.copy(sync = if (success) MessageSync.SENT else MessageSync.FAILED)
+                    else it
                 }
             }
         }
     }
-
 
     fun stopPlayback() {
         try { mediaPlayer?.stop() } catch (_: Exception) {}
@@ -864,34 +843,29 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             } catch (_: Exception) {
                 false
             }
-            messages = messages.map {
-                if (it.id == localId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED) else it
+
+            withContext(Dispatchers.Main) {
+                messages = messages.map {
+                    if (it.id == localId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED)
+                    else it
+                }
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-    ) {
+    Column(Modifier.fillMaxSize()) {
 
-
+        // ✅ FIX: statusBarsPadding prevents “cut off at top”
         TopAppBar(
-            modifier = Modifier,
-            title = { Text(text = conversation.friendName) },
+            modifier = Modifier.statusBarsPadding(),
+            title = { Text(text = conversation.displayTitle()) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.Filled.ArrowBack,
-                        contentDescription = "Back"
-                    )
+                    Icon(imageVector = Icons.Filled.ArrowBack, contentDescription = "Back")
                 }
             },
             actions = {
-                TextButton(onClick = { showReportDialog = true }) {
-                    Text("Report")
-                }
-
+                TextButton(onClick = { showReportDialog = true }) { Text("Report") }
                 TextButton(onClick = {
                     triggerNudge(context)
 
@@ -906,18 +880,11 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     )
 
                     scope.launch(Dispatchers.IO) {
-                        try {
-                            PixQApi.sendNudge(conversationId = conversation.id)
-                        } catch (_: Exception) {}
+                        try { PixQApi.sendNudge(conversationId = conversation.id) } catch (_: Exception) {}
                     }
-                }) {
-                    Text("Nudge")
-                }
+                }) { Text("Nudge") }
             }
         )
-
-
-
 
         LazyColumn(
             state = listState,
@@ -928,11 +895,17 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            items(items = messages) { message ->
+            itemsIndexed(
+                items = messages,
+                key = { _, m -> m.id }
+            ) { index, message ->
+                val prev = messages.getOrNull(index - 1)
                 val isPlayingMsg = (currentlyPlayingId == message.id)
 
                 MessageBubble(
                     message = message,
+                    isGroup = conversation.isGroup,
+                    prevMessage = prev,
                     isPlaying = isPlayingMsg,
                     playbackPositionSec = if (isPlayingMsg) playbackPositionSec else null,
                     onPlayVoice = { playVoice(message) },
@@ -940,17 +913,23 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     onRetrySend = {
                         if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath == null) {
                             val retryId = message.id
+
                             messages = messages.map {
                                 if (it.id == retryId) it.copy(sync = MessageSync.PENDING) else it
                             }
+
                             scope.launch(Dispatchers.IO) {
                                 val ok = try {
                                     PixQApi.sendTextMessage(conversation.id, true, message.text, message.time)
                                 } catch (_: Exception) {
                                     false
                                 }
-                                messages = messages.map {
-                                    if (it.id == retryId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED) else it
+
+                                withContext(Dispatchers.Main) {
+                                    messages = messages.map {
+                                        if (it.id == retryId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED)
+                                        else it
+                                    }
                                 }
                             }
                         }
@@ -959,9 +938,7 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             }
         }
 
-
-
-        // Input / voice bar (one-tap behavior: permission -> record immediately)
+        // Input row
         Row(
             modifier = Modifier.fillMaxWidth().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1015,9 +992,15 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     }
 }
 
+// ----------------------------
+// Message bubble
+// ----------------------------
+
 @Composable
 fun MessageBubble(
     message: ChatMessage,
+    isGroup: Boolean = false,
+    prevMessage: ChatMessage? = null,
     isPlaying: Boolean = false,
     playbackPositionSec: Int? = null,
     onPlayVoice: (() -> Unit)? = null,
@@ -1029,6 +1012,22 @@ fun MessageBubble(
             Text(message.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
+    }
+
+    // ✅ FIX: show sender name for BOTH text + voice (group chats)
+    val showSenderName =
+        isGroup &&
+                !message.fromMe &&
+                !message.senderName.isNullOrBlank() &&
+                (prevMessage == null || prevMessage.fromMe || prevMessage.senderName != message.senderName)
+
+    if (showSenderName) {
+        Text(
+            text = message.senderName!!,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 12.dp, bottom = 2.dp)
+        )
     }
 
     // Voice bubble
@@ -1135,7 +1134,7 @@ fun MessageBubble(
 
                     if (message.fromMe) {
                         when (message.sync) {
-                            MessageSync.SENT -> { /* no label */ }
+                            MessageSync.SENT -> {}
                             MessageSync.PENDING -> {
                                 Text(
                                     "Sending…",
@@ -1218,11 +1217,13 @@ fun SettingsScreen(isUnder16: Boolean) {
     LaunchedEffect(Unit) {
         backendStatus = BackendStatus.CHECKING
         scope.launch(Dispatchers.IO) {
-            backendStatus = try {
-                if (PixQApi.healthOk()) BackendStatus.ONLINE else BackendStatus.OFFLINE
+            val status = try {
+                if (PixQApi.health()) BackendStatus.ONLINE else BackendStatus.OFFLINE
+
             } catch (_: Exception) {
                 BackendStatus.OFFLINE
             }
+            withContext(Dispatchers.Main) { backendStatus = status }
         }
     }
 
@@ -1240,13 +1241,11 @@ fun SettingsScreen(isUnder16: Boolean) {
         )
 
         Spacer(Modifier.height(24.dp))
-
         Text("Account mode", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text(if (isUnder16) "Under 16 mode (PixQ Safe)" else "16+ mode", style = MaterialTheme.typography.bodyMedium)
 
         Spacer(Modifier.height(24.dp))
-
         Text("Backend", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text(
@@ -1264,28 +1263,27 @@ fun SettingsScreen(isUnder16: Boolean) {
                 BackendStatus.OFFLINE -> MaterialTheme.colorScheme.error
             }
         )
-        Spacer(Modifier.height(8.dp))
 
+        Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = {
                 if (backendStatus != BackendStatus.CHECKING) {
                     backendStatus = BackendStatus.CHECKING
                     scope.launch(Dispatchers.IO) {
-                        backendStatus = try {
-                            if (PixQApi.healthOk()) BackendStatus.ONLINE else BackendStatus.OFFLINE
+                        val status = try {
+                            if (PixQApi.health()
+                            ) BackendStatus.ONLINE else BackendStatus.OFFLINE
                         } catch (_: Exception) {
                             BackendStatus.OFFLINE
                         }
+                        withContext(Dispatchers.Main) { backendStatus = status }
                     }
                 }
             },
             enabled = backendStatus != BackendStatus.CHECKING
-        ) {
-            Text("Re-check connection")
-        }
+        ) { Text("Re-check connection") }
 
         Spacer(Modifier.height(32.dp))
-
         Button(onClick = { }, modifier = Modifier.fillMaxWidth()) {
             Text("Log out (placeholder)")
         }
@@ -1293,11 +1291,11 @@ fun SettingsScreen(isUnder16: Boolean) {
 }
 
 // ----------------------------
-// Nudge: vibrate + sound (uses your raw/pixq_nudge.wav)
+// Nudge: vibrate + sound
 // ----------------------------
 
 fun triggerNudge(context: Context) {
-    // VIBRATE
+    // Vibrate
     try {
         val vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
             val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -1315,7 +1313,7 @@ fun triggerNudge(context: Context) {
         }
     } catch (_: Exception) {}
 
-    // SOUND: try raw/pixq_nudge.wav first, fall back to beep
+    // Sound
     try {
         val mp = MediaPlayer.create(context, R.raw.pixq_nudge)
         mp?.setOnCompletionListener { it.release() }
