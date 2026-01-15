@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
@@ -76,6 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.pixqandroid.ui.theme.PixQAndroidTheme
@@ -135,11 +139,10 @@ data class Conversation(
     val title: String? = null,
     val participants: List<Participant> = emptyList()
 ) {
-    fun displayTitle(): String {
-        return if (isGroup) title ?: "Group chat" else friendName
-    }
+    fun displayTitle(): String = if (isGroup) title ?: "Group chat" else friendName
 }
 
+// NOTE: sample data uses a private feed — you said you’ll replace later with Today/Board.
 private val sampleConversations = listOf(
     Conversation(id = 1, friendName = "Mia", lastMessagePreview = "See you tomorrow!", timeAgo = "1 min ago"),
     Conversation(id = 2, friendName = "Jay", lastMessagePreview = "That game was wild 😅", timeAgo = "8 min ago"),
@@ -169,7 +172,7 @@ data class ChatMessage(
     val text: String,
     val time: String,
     val isSystem: Boolean = false,
-    val audioPath: String? = null,
+    val audioPath: String? = null,          // local file path for playback
     val audioDurationSec: Int? = null,
     val sync: MessageSync = MessageSync.SENT,
     val senderId: Int? = null,
@@ -202,7 +205,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun PixQApp() {
-    PixQRootScreen(isUnder16 = false)
+    PixQRootScreen()
 }
 
 // ----------------------------
@@ -210,7 +213,7 @@ fun PixQApp() {
 // ----------------------------
 
 @Composable
-fun PixQRootScreen(isUnder16: Boolean) {
+fun PixQRootScreen() {
     var selectedTab by remember { mutableStateOf(0) }
 
     Scaffold(
@@ -250,10 +253,10 @@ fun PixQRootScreen(isUnder16: Boolean) {
                 .fillMaxSize()
         ) {
             when (selectedTab) {
-                0 -> HomeScreen(isUnder16)
+                0 -> HomeScreen()
                 1 -> ChatsScreen()
                 2 -> FriendsScreen()
-                3 -> SettingsScreen(isUnder16)
+                3 -> SettingsScreen()
             }
         }
     }
@@ -264,29 +267,20 @@ fun PixQRootScreen(isUnder16: Boolean) {
 // ----------------------------
 
 @Composable
-fun HomeScreen(isUnder16: Boolean) {
+fun HomeScreen() {
     var showComposer by remember { mutableStateOf(false) }
     var posts by remember { mutableStateOf(samplePosts) }
-    val scope = rememberCoroutineScope()
-
-    // Keep your existing behavior (you can wire backend later if needed)
-    LaunchedEffect(Unit) {
-        scope.launch(Dispatchers.IO) {
-            try {
-                // If your PixQApi has getFeedPosts(), you can plug it in here.
-                // Otherwise keep sample.
-            } catch (_: Exception) {}
-        }
-    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             modifier = Modifier.statusBarsPadding(),
-            title = { Text(if (isUnder16) "PixQ – Safe feed" else "PixQ") }
+            title = { Text("PixQ") }
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.End
         ) {
             OutlinedButton(onClick = { showComposer = true }) { Text("New post") }
@@ -303,7 +297,10 @@ fun HomeScreen(isUnder16: Boolean) {
         if (showComposer) {
             PostComposerDialog(
                 onDismiss = { showComposer = false },
-                onPost = { _ -> showComposer = false }
+                onPost = { _ ->
+                    // You can wire this later; keeping it simple now
+                    showComposer = false
+                }
             )
         }
     }
@@ -327,7 +324,11 @@ fun PostCard(post: Post) {
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(post.authorName, style = MaterialTheme.typography.titleMedium)
-                        Text(post.handle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            post.handle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 Text(post.timeAgo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -376,13 +377,15 @@ fun PostComposerDialog(
             Column {
                 Text("What do you want to share with your friends today?")
                 Spacer(Modifier.height(8.dp))
+
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Write a quick caption…") },
-                    maxLines = 4
+                    placeholder = { Text("Write something…") },
+                    maxLines = 6
                 )
+
                 Spacer(Modifier.height(16.dp))
                 Text("Photo / video", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
@@ -400,7 +403,14 @@ fun PostComposerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { if (text.isNotBlank()) onPost(text.trim()) else onDismiss() }) { Text("Post") } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val t = text.trim()
+                    if (t.isNotBlank()) onPost(t) else onDismiss()
+                }
+            ) { Text("Post") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -515,7 +525,7 @@ fun ChatList(
 ) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            modifier = Modifier.statusBarsPadding(), // ✅ avoid top cut-off
+            modifier = Modifier.statusBarsPadding(),
             title = { Text("Chats") }
         )
         LazyColumn(
@@ -569,23 +579,22 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val sampleGroupMessages = listOf(
-        ChatMessage(id = 1, fromMe = false, text = "What time are we meeting?", time = "9:01", senderId = 4, senderName = "Priya"),
-        ChatMessage(id = 2, fromMe = false, text = "I can do 6pm", time = "9:02", senderId = 2, senderName = "Jay"),
-        ChatMessage(id = 3, fromMe = true, text = "Works for me", time = "9:03"),
-        ChatMessage(id = 4, fromMe = false, text = "I’ll bring snacks", time = "9:04", senderId = 1, senderName = "Mia")
-    )
+    val sampleGroupMessages = remember {
+        listOf(
+            ChatMessage(id = 1, fromMe = false, text = "What time are we meeting?", time = "9:01", senderId = 4, senderName = "Priya"),
+            ChatMessage(id = 2, fromMe = false, text = "I can do 6pm", time = "9:02", senderId = 2, senderName = "Jay"),
+            ChatMessage(id = 3, fromMe = true, text = "Works for me", time = "9:03"),
+            ChatMessage(id = 4, fromMe = false, text = "I’ll bring snacks", time = "9:04", senderId = 1, senderName = "Mia")
+        )
+    }
 
-    // ✅ Start with local sample
     var messages by remember {
         mutableStateOf(if (conversation.isGroup) sampleGroupMessages else baseSampleMessages)
     }
 
-    // ✅ Helper: fill senderName from participants if missing
     fun resolveGroupNames(list: List<ChatMessage>): List<ChatMessage> {
         if (!conversation.isGroup) return list
         if (conversation.participants.isEmpty()) return list
-
         val map = conversation.participants.associate { it.id to it.displayName }
         return list.map { m ->
             if (!m.fromMe && m.senderName.isNullOrBlank() && m.senderId != null) {
@@ -594,12 +603,19 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         }
     }
 
-    // ✅ scroll to bottom when list grows
+    fun nextId(): Int = (messages.maxOfOrNull { it.id } ?: 0) + 1
+
+    fun nowTime(): String {
+        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+        return fmt.format(Date())
+    }
+
+    // Scroll to bottom when list grows
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
 
-    // ✅ Load from backend WITHOUT nuking existing messages if empty/fails
+    // Load from backend WITHOUT nuking local pending/failed
     LaunchedEffect(conversation.id) {
         scope.launch(Dispatchers.IO) {
             try {
@@ -608,7 +624,14 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
                 withContext(Dispatchers.Main) {
                     if (fixed.isNotEmpty()) {
-                        messages = fixed
+                        val localUnsent = messages.filter { it.sync != MessageSync.SENT }
+                        // Avoid duplicates if backend returns same text/time
+                        val merged = fixed.toMutableList()
+                        localUnsent.forEach { local ->
+                            val exists = fixed.any { it.time == local.time && it.text == local.text && it.audioPath == local.audioPath }
+                            if (!exists) merged.add(local)
+                        }
+                        messages = merged
                     } else {
                         Log.w("ChatThreadScreen", "getMessages returned empty; keeping existing")
                     }
@@ -644,13 +667,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         try { mediaRecorder?.reset() } catch (_: Exception) {}
         try { mediaRecorder?.release() } catch (_: Exception) {}
         mediaRecorder = null
-    }
-
-    fun nextId(): Int = (messages.maxOfOrNull { it.id } ?: 0) + 1
-
-    fun nowTime(): String {
-        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-        return fmt.format(Date())
     }
 
     fun startRecordingInternal() {
@@ -707,13 +723,33 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         }
     }
 
+    fun markMessageSync(localId: Int, newSync: MessageSync) {
+        messages = messages.map { if (it.id == localId) it.copy(sync = newSync) else it }
+    }
+
+    suspend fun sendVoice(localId: Int, path: String, durationSec: Int, time: String): Boolean {
+        return try {
+            val filename = PixQApi.uploadAudio(File(path))
+            if (filename.isNullOrBlank()) false
+            else PixQApi.sendVoiceMessage(
+                conversationId = conversation.id,
+                fromMe = true,
+                voiceFilename = filename,
+                durationSec = durationSec,
+                time = time
+            )
+        } catch (e: Exception) {
+            Log.e(TAG_REC, "voice upload/send failed", e)
+            false
+        }
+    }
+
     fun stopRecordingAndSaveMessage() {
         val recorder = mediaRecorder ?: return
 
         val startedAt = recordingStartMs ?: nowMs()
         val elapsed = nowMs() - startedAt
 
-        // too short -> delete
         if (elapsed < MIN_RECORD_MS) {
             try { recorder.stop() } catch (_: Exception) {}
             safeReleaseRecorder()
@@ -735,7 +771,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
         val durationSec = (elapsed / 1000).toInt().coerceAtLeast(1)
 
-        // local pending
         val localId = nextId()
         val msg = ChatMessage(
             id = localId,
@@ -748,29 +783,10 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         )
         messages = messages + msg
 
-        // upload + send
         scope.launch(Dispatchers.IO) {
-            val success = try {
-                // ✅ FIX: PixQApi.uploadAudio expects File (your error screenshot)
-                val filename = PixQApi.uploadAudio(File(path))
-                if (filename.isNullOrBlank()) false
-                else PixQApi.sendVoiceMessage(
-                    conversationId = conversation.id,
-                    fromMe = true,
-                    voiceFilename = filename,
-                    durationSec = durationSec,
-                    time = msg.time
-                )
-            } catch (e: Exception) {
-                Log.e(TAG_REC, "voice upload/send failed", e)
-                false
-            }
-
+            val success = sendVoice(localId, path, durationSec, msg.time)
             withContext(Dispatchers.Main) {
-                messages = messages.map {
-                    if (it.id == localId) it.copy(sync = if (success) MessageSync.SENT else MessageSync.FAILED)
-                    else it
-                }
+                markMessageSync(localId, if (success) MessageSync.SENT else MessageSync.FAILED)
             }
         }
     }
@@ -843,19 +859,13 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             } catch (_: Exception) {
                 false
             }
-
             withContext(Dispatchers.Main) {
-                messages = messages.map {
-                    if (it.id == localId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED)
-                    else it
-                }
+                markMessageSync(localId, if (ok) MessageSync.SENT else MessageSync.FAILED)
             }
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-
-        // ✅ FIX: statusBarsPadding prevents “cut off at top”
         TopAppBar(
             modifier = Modifier.statusBarsPadding(),
             title = { Text(text = conversation.displayTitle()) },
@@ -866,23 +876,25 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             },
             actions = {
                 TextButton(onClick = { showReportDialog = true }) { Text("Report") }
-                TextButton(onClick = {
-                    triggerNudge(context)
+                TextButton(
+                    onClick = {
+                        triggerNudge(context)
 
-                    val localId = nextId()
-                    messages = messages + ChatMessage(
-                        id = localId,
-                        fromMe = true,
-                        text = "You nudged this chat 🔔",
-                        time = "Now",
-                        isSystem = true,
-                        sync = MessageSync.SENT
-                    )
+                        val localId = nextId()
+                        messages = messages + ChatMessage(
+                            id = localId,
+                            fromMe = true,
+                            text = "You nudged this chat 🔔",
+                            time = "Now",
+                            isSystem = true,
+                            sync = MessageSync.SENT
+                        )
 
-                    scope.launch(Dispatchers.IO) {
-                        try { PixQApi.sendNudge(conversationId = conversation.id) } catch (_: Exception) {}
+                        scope.launch(Dispatchers.IO) {
+                            try { PixQApi.sendNudge(conversationId = conversation.id) } catch (_: Exception) {}
+                        }
                     }
-                }) { Text("Nudge") }
+                ) { Text("Nudge") }
             }
         )
 
@@ -897,7 +909,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         ) {
             itemsIndexed(
                 items = messages,
-                key = { _, m -> m.id }
+                // ✅ prevents disappearing when ids collide
+                key = { index, m -> "${m.id}_${m.time}_${m.senderId ?: 0}_$index" }
             ) { index, message ->
                 val prev = messages.getOrNull(index - 1)
                 val isPlayingMsg = (currentlyPlayingId == message.id)
@@ -911,12 +924,10 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     onPlayVoice = { playVoice(message) },
                     onStopVoice = { stopPlayback() },
                     onRetrySend = {
+                        // Retry text
                         if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath == null) {
                             val retryId = message.id
-
-                            messages = messages.map {
-                                if (it.id == retryId) it.copy(sync = MessageSync.PENDING) else it
-                            }
+                            markMessageSync(retryId, MessageSync.PENDING)
 
                             scope.launch(Dispatchers.IO) {
                                 val ok = try {
@@ -924,12 +935,23 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                                 } catch (_: Exception) {
                                     false
                                 }
-
                                 withContext(Dispatchers.Main) {
-                                    messages = messages.map {
-                                        if (it.id == retryId) it.copy(sync = if (ok) MessageSync.SENT else MessageSync.FAILED)
-                                        else it
-                                    }
+                                    markMessageSync(retryId, if (ok) MessageSync.SENT else MessageSync.FAILED)
+                                }
+                            }
+                        }
+
+                        // Retry voice
+                        if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath != null) {
+                            val retryId = message.id
+                            val path = message.audioPath
+                            val dur = message.audioDurationSec ?: 1
+                            markMessageSync(retryId, MessageSync.PENDING)
+
+                            scope.launch(Dispatchers.IO) {
+                                val ok = sendVoice(retryId, path, dur, message.time)
+                                withContext(Dispatchers.Main) {
+                                    markMessageSync(retryId, if (ok) MessageSync.SENT else MessageSync.FAILED)
                                 }
                             }
                         }
@@ -938,17 +960,36 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             }
         }
 
-        // Input row
+        // input row
         Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it },
+                // ✅ Enter-to-send:
+                // - IME Send/Done triggers sendText()
+                // - newline fallback for emulators that inject '\n'
+                onValueChange = { newValue ->
+                    if (newValue.contains('\n')) {
+                        val cleaned = newValue.replace("\n", "").trim()
+                        input = cleaned
+                        if (cleaned.isNotBlank()) sendText()
+                        input = ""
+                    } else {
+                        input = newValue
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("Type a message…") },
-                singleLine = true
+                singleLine = true,
+                keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = { sendText() },
+                    onDone = { sendText() }
+                )
             )
 
             Spacer(Modifier.width(8.dp))
@@ -993,7 +1034,7 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 }
 
 // ----------------------------
-// Message bubble
+// Message bubble + helpers
 // ----------------------------
 
 @Composable
@@ -1009,12 +1050,15 @@ fun MessageBubble(
 ) {
     if (message.isSystem) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            Text(message.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                message.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         return
     }
 
-    // ✅ FIX: show sender name for BOTH text + voice (group chats)
     val showSenderName =
         isGroup &&
                 !message.fromMe &&
@@ -1030,7 +1074,7 @@ fun MessageBubble(
         )
     }
 
-    // Voice bubble
+    // Voice
     if (message.audioPath != null) {
         val durationText = when {
             isPlaying && playbackPositionSec != null -> formatDuration(playbackPositionSec)
@@ -1038,13 +1082,18 @@ fun MessageBubble(
             else -> "--:--"
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
+        ) {
             Surface(
                 color = if (message.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 shape = MaterialTheme.shapes.medium
             ) {
                 Row(
-                    modifier = Modifier.widthIn(max = 260.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .widthIn(max = 260.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { if (isPlaying) onStopVoice?.invoke() else onPlayVoice?.invoke() }) {
@@ -1095,6 +1144,7 @@ fun MessageBubble(
                                 MessageSync.PENDING -> "Sending…"
                                 MessageSync.FAILED -> "Not synced"
                             }
+
                             if (syncLabel.isNotBlank()) {
                                 Text(
                                     syncLabel,
@@ -1104,6 +1154,13 @@ fun MessageBubble(
                                 )
                             }
                         }
+
+                        if (message.fromMe && message.sync == MessageSync.FAILED) {
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(onClick = { onRetrySend?.invoke() }) {
+                                Text("Retry", color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
+                            }
+                        }
                     }
                 }
             }
@@ -1111,20 +1168,31 @@ fun MessageBubble(
         return
     }
 
-    // Text bubble
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start) {
+    // Text
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
+    ) {
         Surface(
             color = if (message.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
             shape = MaterialTheme.shapes.medium
         ) {
-            Column(Modifier.widthIn(max = 260.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(
+                Modifier
+                    .widthIn(max = 260.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 Text(
                     message.text,
                     color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(2.dp))
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         message.time,
                         style = MaterialTheme.typography.bodySmall,
@@ -1178,122 +1246,43 @@ fun formatDuration(seconds: Int): String {
     return String.format("%d:%02d", m, sec)
 }
 
+// ----------------------------
+// Report Dialog
+// ----------------------------
+
 @Composable
-fun ReportDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
+fun ReportDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var details by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Report this chat") },
+        title = { Text("Report") },
         text = {
             Column {
-                Text("Tell us briefly what’s wrong. For example: bullying, spam, unsafe content.")
+                Text("What happened? (Optional)")
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
+                    value = details,
+                    onValueChange = { details = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Describe the issue…") },
-                    maxLines = 4
+                    placeholder = { Text("Add details…") },
+                    maxLines = 5
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSubmit(text.trim()) }) { Text("Submit") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        confirmButton = {
+            TextButton(onClick = { onSubmit(details.trim()) }) { Text("Submit") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
     )
 }
 
-// ----------------------------
-// Settings (backend check)
-// ----------------------------
-
-enum class BackendStatus { UNKNOWN, CHECKING, ONLINE, OFFLINE }
-
-@Composable
-fun SettingsScreen(isUnder16: Boolean) {
-    var backendStatus by remember { mutableStateOf(BackendStatus.UNKNOWN) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        backendStatus = BackendStatus.CHECKING
-        scope.launch(Dispatchers.IO) {
-            val status = try {
-                if (PixQApi.health()) BackendStatus.ONLINE else BackendStatus.OFFLINE
-
-            } catch (_: Exception) {
-                BackendStatus.OFFLINE
-            }
-            withContext(Dispatchers.Main) { backendStatus = status }
-        }
-    }
-
-    val backendStatusText = when (backendStatus) {
-        BackendStatus.UNKNOWN -> "Not checked yet"
-        BackendStatus.CHECKING -> "Checking…"
-        BackendStatus.ONLINE -> "Online (connected)"
-        BackendStatus.OFFLINE -> "Offline (can’t reach server)"
-    }
-
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        TopAppBar(
-            modifier = Modifier.statusBarsPadding(),
-            title = { Text("Settings") }
-        )
-
-        Spacer(Modifier.height(24.dp))
-        Text("Account mode", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(4.dp))
-        Text(if (isUnder16) "Under 16 mode (PixQ Safe)" else "16+ mode", style = MaterialTheme.typography.bodyMedium)
-
-        Spacer(Modifier.height(24.dp))
-        Text("Backend", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Prototype server (Replit). App runs offline-first; sync is best-effort.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Status: $backendStatusText",
-            style = MaterialTheme.typography.bodySmall,
-            color = when (backendStatus) {
-                BackendStatus.ONLINE -> MaterialTheme.colorScheme.primary
-                BackendStatus.CHECKING, BackendStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
-                BackendStatus.OFFLINE -> MaterialTheme.colorScheme.error
-            }
-        )
-
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = {
-                if (backendStatus != BackendStatus.CHECKING) {
-                    backendStatus = BackendStatus.CHECKING
-                    scope.launch(Dispatchers.IO) {
-                        val status = try {
-                            if (PixQApi.health()
-                            ) BackendStatus.ONLINE else BackendStatus.OFFLINE
-                        } catch (_: Exception) {
-                            BackendStatus.OFFLINE
-                        }
-                        withContext(Dispatchers.Main) { backendStatus = status }
-                    }
-                }
-            },
-            enabled = backendStatus != BackendStatus.CHECKING
-        ) { Text("Re-check connection") }
-
-        Spacer(Modifier.height(32.dp))
-        Button(onClick = { }, modifier = Modifier.fillMaxWidth()) {
-            Text("Log out (placeholder)")
-        }
-    }
-}
-
-// ----------------------------
-// Nudge: vibrate + sound
-// ----------------------------
-
+// --- Nudge: vibrate + sound (top-level) ---
 fun triggerNudge(context: Context) {
     // Vibrate
     try {
@@ -1324,5 +1313,87 @@ fun triggerNudge(context: Context) {
             tg.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
             tg.release()
         } catch (_: Exception) {}
+    }
+}
+
+// ----------------------------
+// Settings
+// ----------------------------
+
+@Composable
+fun SettingsScreen() {
+    val scope = rememberCoroutineScope()
+
+    var backendStatusText by remember { mutableStateOf("UNKNOWN") }
+    var checking by remember { mutableStateOf(false) }
+
+    // Auto-check once
+    LaunchedEffect(Unit) {
+        if (!checking && backendStatusText == "UNKNOWN") {
+            checking = true
+            backendStatusText = "CHECKING"
+
+            scope.launch(Dispatchers.IO) {
+                val ok = try {
+                    // minimal "ping"
+                    PixQApi.getMessages(0)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+
+                withContext(Dispatchers.Main) {
+                    backendStatusText = if (ok) "ONLINE" else "OFFLINE"
+                    checking = false
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+        Text(text = "Settings", style = MaterialTheme.typography.titleLarge)
+
+        Spacer(Modifier.height(16.dp))
+
+        Text(text = "Backend status: $backendStatusText", style = MaterialTheme.typography.bodyMedium)
+
+        Spacer(Modifier.height(12.dp))
+
+        Button(
+            enabled = !checking,
+            onClick = {
+                checking = true
+                backendStatusText = "CHECKING"
+
+                scope.launch(Dispatchers.IO) {
+                    val ok = try {
+                        PixQApi.getMessages(0)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        backendStatusText = if (ok) "ONLINE" else "OFFLINE"
+                        checking = false
+                    }
+                }
+            }
+        ) {
+            Text("Re-check connection")
+        }
+
+        Spacer(Modifier.height(32.dp))
+
+        Button(
+            onClick = { /* placeholder */ },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Log out (placeholder)")
+        }
     }
 }
