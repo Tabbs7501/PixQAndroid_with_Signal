@@ -14,6 +14,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import androidx.activity.result.PickVisualMediaRequest
+
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -79,6 +81,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
+import android.net.Uri
+import android.provider.OpenableColumns
 
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -324,11 +328,9 @@ fun PostCard(post: Post) {
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(post.authorName, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            post.handle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+
+
                     }
                 }
                 Text(post.timeAgo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -344,7 +346,7 @@ fun PostCard(post: Post) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (post.hasMedia) "Photo / Video attached" else "No media – caption only",
+                    text =  "Add a photo, video, or file to your daily board",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -367,15 +369,57 @@ fun PostComposerDialog(
     onDismiss: () -> Unit,
     onPost: (String) -> Unit
 ) {
+    val context = LocalContext.current
+
     var text by remember { mutableStateOf("") }
-    var hasMedia by remember { mutableStateOf(false) }
+
+    // ✅ Media + file states
+    var selectedMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedFileName by remember { mutableStateOf<String?>(null) }
+
+    // ✅ Media picker (gallery)
+    val pickMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            selectedMediaUri = uri
+        }
+    }
+
+    // ✅ File picker
+    val pickFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            // Best effort: persist permission so it works later
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+
+            selectedFileUri = uri
+
+            val displayName = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    c.moveToFirst()
+                    if (idx >= 0) c.getString(idx) else null
+                }
+            }.getOrNull()
+
+            selectedFileName = displayName ?: uri.lastPathSegment ?: "File"
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New PixQ post") },
         text = {
             Column {
-                Text("What do you want to share with your friends today?")
+                Text("What do you want to share today?")
                 Spacer(Modifier.height(8.dp))
 
                 OutlinedTextField(
@@ -387,19 +431,63 @@ fun PostComposerDialog(
                 )
 
                 Spacer(Modifier.height(16.dp))
-                Text("Photo / video", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { hasMedia = !hasMedia }) {
-                        Text(if (hasMedia) "Media attached ✓" else "Add photo or video")
+                Text("Attachments", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            pickMediaLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        }
+                    ) {
+                        Text(if (selectedMediaUri != null) "Pic/vid ✓" else "Add pic/vid")
                     }
-                    Spacer(Modifier.width(8.dp))
+
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { pickFileLauncher.launch(arrayOf("*/*")) }
+                    ) {
+                        Text(if (selectedFileUri != null) "File ✓" else "Add file")
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Tip: you can back out of the picker without selecting anything.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (selectedMediaUri != null) {
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        if (hasMedia) "A daily photo or short video will go with this Pix."
-                        else "Optional. Keep it relaxed and real – just 1 moment from your day.",
+                        text = "Media attached",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    TextButton(onClick = { selectedMediaUri = null }) { Text("Remove media") }
+                }
+
+                if (selectedFileUri != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Attached file: ${selectedFileName ?: "File"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = {
+                            selectedFileUri = null
+                            selectedFileName = null
+                        }
+                    ) { Text("Remove file") }
                 }
             }
         },
@@ -407,13 +495,23 @@ fun PostComposerDialog(
             TextButton(
                 onClick = {
                     val t = text.trim()
-                    if (t.isNotBlank()) onPost(t) else onDismiss()
+                    if (t.isBlank()) {
+                        onDismiss()
+                        return@TextButton
+                    }
+
+                    // ✅ Still no backend upload here: just tag it into the post text for now
+                    val mediaTag = if (selectedMediaUri != null) "\n🖼️ Media attached" else ""
+                    val fileTag = selectedFileName?.let { "\n📎 $it" } ?: ""
+                    onPost(t + mediaTag + fileTag)
                 }
             ) { Text("Post") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+
 
 // ----------------------------
 // Friends
