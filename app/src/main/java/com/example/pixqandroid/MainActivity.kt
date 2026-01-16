@@ -69,6 +69,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -173,6 +174,12 @@ enum class MessageSync { SENT, PENDING, FAILED }
 // Chat media type (for 1:1 + group attachments)
 enum class ChatMediaType { IMAGE, VIDEO, FILE }
 
+// ✅ Local-only app settings (minimal, no DataStore yet)
+object PixQSettings {
+    // When enabled, newly sent messages are view-once
+    var disappearingMessagesEnabled by mutableStateOf(false)
+}
+
 data class ChatMessage(
     val id: Int,
     val fromMe: Boolean,
@@ -188,7 +195,10 @@ data class ChatMessage(
     // ✅ photo/video/file attachments (local-only for now)
     val mediaUri: Uri? = null,
     val mediaType: ChatMediaType? = null,
-    val mediaName: String? = null
+    val mediaName: String? = null,
+
+    // ✅ view-once flag (local-only for now)
+    val viewOnce: Boolean = false
 )
 
 private val baseSampleMessages = listOf(
@@ -739,6 +749,16 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         mutableStateOf(if (conversation.isGroup) sampleGroupMessages else baseSampleMessages)
     }
 
+    // ✅ view-once send mode controlled in Settings (global, local-only)
+    val sendViewOnce = PixQSettings.disappearingMessagesEnabled
+
+    // ✅ local-only disappearance: remove message from list
+    fun consumeViewOnceMessage(messageId: Int) {
+        // ✅ delete ONLY the specific message
+        messages = messages.filterNot { it.id == messageId }
+    }
+
+
     fun resolveGroupNames(list: List<ChatMessage>): List<ChatMessage> {
         if (!conversation.isGroup) return list
         if (conversation.participants.isEmpty()) return list
@@ -757,36 +777,62 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         return fmt.format(Date())
     }
 
-    // Scroll to bottom when list grows
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
-    }
-
-    // Load from backend WITHOUT nuking local pending/failed
+    // Load from backend WITHOUT nuking local state (keeps local text/voice/media)
     LaunchedEffect(conversation.id) {
         scope.launch(Dispatchers.IO) {
             try {
                 val loaded = PixQApi.getMessages(conversation.id)
+
+                // ✅ If backend returns empty, DO NOT touch UI state
+                if (loaded.isEmpty()) {
+                    Log.w("ChatThreadScreen", "getMessages empty for convo=${conversation.id}; keeping existing")
+                    return@launch
+                }
+
                 val fixed = resolveGroupNames(loaded)
 
+                // ✅ If fixing results in empty, DO NOT touch UI state
+                if (fixed.isEmpty()) {
+                    Log.w("ChatThreadScreen", "fixed empty for convo=${conversation.id}; keeping existing")
+                    return@launch
+                }
+
                 withContext(Dispatchers.Main) {
-                    if (fixed.isNotEmpty()) {
-                        val localUnsent = messages.filter { it.sync != MessageSync.SENT }
-                        val merged = fixed.toMutableList()
-                        localUnsent.forEach { local ->
-                            val exists = fixed.any { it.time == local.time && it.text == local.text && it.audioPath == local.audioPath }
-                            if (!exists) merged.add(local)
+                    // ✅ KEY FIX: merge ALL local messages not present in backend
+                    val merged = fixed.toMutableList()
+
+                    fun sig(m: ChatMessage): String =
+                        listOf(
+                            m.fromMe.toString(),
+                            m.text,
+                            m.time,
+                            m.audioPath ?: "",
+                            m.mediaUri?.toString() ?: "",
+                            m.mediaType?.name ?: "",
+                            m.mediaName ?: "",
+                            m.viewOnce.toString()
+                        ).joinToString("|")
+
+                    val backendSigs = fixed.map { sig(it) }.toHashSet()
+
+                    // Keep any local messages (text/voice/media) that backend doesn't have yet
+                    messages.forEach { local ->
+                        if (!backendSigs.contains(sig(local))) {
+                            merged.add(local)
                         }
-                        messages = merged
-                    } else {
-                        Log.w("ChatThreadScreen", "getMessages returned empty; keeping existing")
                     }
+
+                    messages = merged
                 }
             } catch (e: Exception) {
                 Log.e("ChatThreadScreen", "getMessages failed; keeping existing", e)
             }
         }
     }
+
+
+
+
 
     // Text input
     var input by remember { mutableStateOf("") }
@@ -809,7 +855,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 time = nowTime(),
                 mediaUri = uri,
                 mediaType = type,
-                sync = MessageSync.SENT
+                sync = MessageSync.SENT,
+                viewOnce = sendViewOnce
             )
         }
     }
@@ -836,7 +883,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 mediaUri = uri,
                 mediaType = ChatMediaType.FILE,
                 mediaName = name,
-                sync = MessageSync.SENT
+                sync = MessageSync.SENT,
+                viewOnce = sendViewOnce
             )
         }
     }
@@ -975,7 +1023,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             time = nowTime(),
             audioPath = path,
             audioDurationSec = durationSec,
-            sync = MessageSync.PENDING
+            sync = MessageSync.PENDING,
+            viewOnce = sendViewOnce
         )
         messages = messages + msg
 
@@ -1008,6 +1057,11 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     if (currentlyPlayingId == message.id) currentlyPlayingId = null
                     mediaPlayer = null
                     playbackPositionSec = 0
+
+                    // ✅ consume view-once voice AFTER it finishes playing
+                    if (message.viewOnce) {
+                        consumeViewOnceMessage(message.id)
+                    }
                 }
             }
             mediaPlayer = player
@@ -1045,7 +1099,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             fromMe = true,
             text = t,
             time = nowTime(),
-            sync = MessageSync.PENDING
+            sync = MessageSync.PENDING,
+            viewOnce = sendViewOnce
         )
         messages = messages + msg
 
@@ -1132,6 +1187,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 ) { Text("Nudge") }
             }
         )
+        val fallback = if (conversation.isGroup) sampleGroupMessages else baseSampleMessages
+        val renderMessages = if (messages.isEmpty()) fallback else messages
 
         LazyColumn(
             state = listState,
@@ -1143,10 +1200,15 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
             itemsIndexed(
-                items = messages,
-                key = { index, m -> "${m.id}_${m.time}_${m.senderId ?: 0}_$index" }
-            ) { index, message ->
-                val prev = messages.getOrNull(index - 1)
+                items = renderMessages,
+                key = { index, m ->
+                    "${conversation.id}_${m.id}_${m.time}_${m.senderId ?: 0}_${m.mediaUri ?: ""}_${m.audioPath ?: ""}_$index"
+                }
+
+            )
+            { index, message ->
+                val prev = renderMessages.getOrNull(index - 1)
+
                 val isPlayingMsg = (currentlyPlayingId == message.id)
 
                 MessageBubble(
@@ -1165,6 +1227,11 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                         }
                         try {
                             context.startActivity(intent)
+
+                            // ✅ consume view-once attachments immediately when opened
+                            if (message.viewOnce) {
+                                consumeViewOnceMessage(message.id)
+                            }
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(context, "No app found to open this", Toast.LENGTH_SHORT).show()
                         } catch (_: Exception) {
@@ -1203,7 +1270,9 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                                 }
                             }
                         }
-                    }
+                    },
+                    // ✅ critical: allows view-once text to delete itself on Close
+                    onConsumeViewOnce = { consumeViewOnceMessage(message.id) }
                 )
             }
         }
@@ -1299,7 +1368,9 @@ fun MessageBubble(
     onPlayVoice: (() -> Unit)? = null,
     onStopVoice: (() -> Unit)? = null,
     onOpenMedia: ((Uri) -> Unit)? = null,
-    onRetrySend: (() -> Unit)? = null
+    onRetrySend: (() -> Unit)? = null,
+    // ✅ view-once consumption callback (used by view-once text Close)
+    onConsumeViewOnce: (() -> Unit)? = null
 ) {
     if (message.isSystem) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -1367,6 +1438,17 @@ fun MessageBubble(
                         color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (message.viewOnce) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "👁️ View once",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = message.time,
@@ -1435,6 +1517,16 @@ fun MessageBubble(
                                 MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        if (message.viewOnce) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "👁️ View once",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         Spacer(Modifier.height(4.dp))
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1475,6 +1567,74 @@ fun MessageBubble(
     }
 
     // Text
+    // ✅ view-once text: INLINE reveal then Close consumes (deletes) it
+    if (message.viewOnce) {
+        var revealed by remember(message.id) { mutableStateOf(false) }
+        var consumed by remember(message.id) { mutableStateOf(false) }
+
+        // ✅ ONLY run timer AFTER user taps
+        if (revealed && !consumed) {
+            LaunchedEffect(message.id) {
+                delay(3500)
+                consumed = true
+                onConsumeViewOnce?.invoke()
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
+        ) {
+            Surface(
+                color = if (message.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.clickable {
+                    if (!revealed) revealed = true
+                }
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = 260.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (!revealed) {
+                        Text(
+                            text = "Tap to view",
+                            color = if (message.fromMe)
+                                MaterialTheme.colorScheme.onPrimary
+                            else
+                                MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "👁️ View once",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = message.text,
+                            color = if (message.fromMe)
+                                MaterialTheme.colorScheme.onPrimary
+                            else
+                                MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Disappearing…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+
+
+    // Normal text
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
@@ -1690,6 +1850,32 @@ fun SettingsScreen() {
             }
         ) {
             Text("Re-check connection")
+        }
+
+        // ✅ NEW: Disappearing messages toggle (global, local-only)
+        Spacer(Modifier.height(24.dp))
+
+        Text(text = "Chat", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Disappearing messages", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "When enabled, new messages you send are view-once.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Switch(
+                checked = PixQSettings.disappearingMessagesEnabled,
+                onCheckedChange = { PixQSettings.disappearingMessagesEnabled = it }
+            )
         }
 
         Spacer(Modifier.height(32.dp))
