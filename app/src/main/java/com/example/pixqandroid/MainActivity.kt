@@ -3,19 +3,22 @@
 package com.example.pixqandroid
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.OpenableColumns
 import android.util.Log
-import androidx.activity.result.PickVisualMediaRequest
-
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -41,8 +44,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
@@ -80,10 +85,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.text.KeyboardOptions
-import android.net.Uri
-import android.provider.OpenableColumns
-
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.pixqandroid.ui.theme.PixQAndroidTheme
@@ -146,7 +147,6 @@ data class Conversation(
     fun displayTitle(): String = if (isGroup) title ?: "Group chat" else friendName
 }
 
-// NOTE: sample data uses a private feed — you said you’ll replace later with Today/Board.
 private val sampleConversations = listOf(
     Conversation(id = 1, friendName = "Mia", lastMessagePreview = "See you tomorrow!", timeAgo = "1 min ago"),
     Conversation(id = 2, friendName = "Jay", lastMessagePreview = "That game was wild 😅", timeAgo = "8 min ago"),
@@ -170,6 +170,9 @@ private val sampleConversations = listOf(
 // Offline-first message sync state
 enum class MessageSync { SENT, PENDING, FAILED }
 
+// Chat media type (for 1:1 + group attachments)
+enum class ChatMediaType { IMAGE, VIDEO }
+
 data class ChatMessage(
     val id: Int,
     val fromMe: Boolean,
@@ -180,7 +183,11 @@ data class ChatMessage(
     val audioDurationSec: Int? = null,
     val sync: MessageSync = MessageSync.SENT,
     val senderId: Int? = null,
-    val senderName: String? = null
+    val senderName: String? = null,
+
+    // ✅ NEW: photo/video attachments (local-only for now)
+    val mediaUri: Uri? = null,
+    val mediaType: ChatMediaType? = null
 )
 
 private val baseSampleMessages = listOf(
@@ -302,7 +309,6 @@ fun HomeScreen() {
             PostComposerDialog(
                 onDismiss = { showComposer = false },
                 onPost = { _ ->
-                    // You can wire this later; keeping it simple now
                     showComposer = false
                 }
             )
@@ -328,16 +334,23 @@ fun PostCard(post: Post) {
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(post.authorName, style = MaterialTheme.typography.titleMedium)
-
-
-
+                        Text(
+                            post.handle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-                Text(post.timeAgo, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    post.timeAgo,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Spacer(Modifier.height(12.dp))
 
+            // ✅ Updated noticeboard text in the middle of the square
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -346,7 +359,7 @@ fun PostCard(post: Post) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text =  "Add a photo, video, or file to your daily board",
+                    text = "Add a photo, video, or file to your daily board",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -373,17 +386,25 @@ fun PostComposerDialog(
 
     var text by remember { mutableStateOf("") }
 
-    // ✅ Media + file states
+    // ✅ NEW: photo/video attachment state (REAL picker, not a tick)
     var selectedMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedMediaLabel by remember { mutableStateOf<String?>(null) }
+
+    // ✅ existing: file attachment state
     var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
     var selectedFileName by remember { mutableStateOf<String?>(null) }
 
-    // ✅ Media picker (gallery)
+    // Which media type user wants to pick
+    var showMediaChoice by remember { mutableStateOf(false) }
+
+    // ✅ Photo/video picker using GetContent (works without PickVisualMediaRequest)
     val pickMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
             selectedMediaUri = uri
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            selectedMediaLabel = if (mime.startsWith("video")) "Video attached ✓" else "Photo attached ✓"
         }
     }
 
@@ -392,11 +413,10 @@ fun PostComposerDialog(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            // Best effort: persist permission so it works later
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
 
@@ -414,12 +434,42 @@ fun PostComposerDialog(
         }
     }
 
+    if (showMediaChoice) {
+        AlertDialog(
+            onDismissRequest = { showMediaChoice = false },
+            title = { Text("Add photo or video") },
+            text = { Text("Choose what you want to attach.") },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showMediaChoice = false
+                            pickMediaLauncher.launch("image/*")
+                        }
+                    ) { Text("Photo") }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    TextButton(
+                        onClick = {
+                            showMediaChoice = false
+                            pickMediaLauncher.launch("video/*")
+                        }
+                    ) { Text("Video") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMediaChoice = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New PixQ post") },
         text = {
             Column {
-                Text("What do you want to share today?")
+                Text("What do you want to share with your friends today?")
                 Spacer(Modifier.height(8.dp))
 
                 OutlinedTextField(
@@ -440,39 +490,31 @@ fun PostComposerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            pickMediaLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                            )
-                        }
+                        onClick = { showMediaChoice = true },
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (selectedMediaUri != null) "Pic/vid ✓" else "Add pic/vid")
+                        Text(selectedMediaLabel ?: "Add photo/video")
                     }
 
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = { pickFileLauncher.launch(arrayOf("*/*")) }
+                        onClick = { pickFileLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (selectedFileUri != null) "File ✓" else "Add file")
+                        Text(if (selectedFileUri == null) "Add file" else "File ✓")
                     }
                 }
-
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Tip: you can back out of the picker without selecting anything.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 if (selectedMediaUri != null) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Media attached",
+                        text = "Attached: ${selectedMediaLabel ?: "Media"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { selectedMediaUri = null }) { Text("Remove media") }
+                    TextButton(onClick = {
+                        selectedMediaUri = null
+                        selectedMediaLabel = null
+                    }) { Text("Remove media") }
                 }
 
                 if (selectedFileUri != null) {
@@ -482,12 +524,10 @@ fun PostComposerDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(
-                        onClick = {
-                            selectedFileUri = null
-                            selectedFileName = null
-                        }
-                    ) { Text("Remove file") }
+                    TextButton(onClick = {
+                        selectedFileUri = null
+                        selectedFileName = null
+                    }) { Text("Remove file") }
                 }
             }
         },
@@ -500,8 +540,8 @@ fun PostComposerDialog(
                         return@TextButton
                     }
 
-                    // ✅ Still no backend upload here: just tag it into the post text for now
-                    val mediaTag = if (selectedMediaUri != null) "\n🖼️ Media attached" else ""
+                    // ✅ No backend changes yet: add tags into the post text
+                    val mediaTag = selectedMediaLabel?.let { "\n📷 $it" } ?: ""
                     val fileTag = selectedFileName?.let { "\n📎 $it" } ?: ""
                     onPost(t + mediaTag + fileTag)
                 }
@@ -510,8 +550,6 @@ fun PostComposerDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
-
-
 
 // ----------------------------
 // Friends
@@ -723,7 +761,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 withContext(Dispatchers.Main) {
                     if (fixed.isNotEmpty()) {
                         val localUnsent = messages.filter { it.sync != MessageSync.SENT }
-                        // Avoid duplicates if backend returns same text/time
                         val merged = fixed.toMutableList()
                         localUnsent.forEach { local ->
                             val exists = fixed.any { it.time == local.time && it.text == local.text && it.audioPath == local.audioPath }
@@ -742,6 +779,29 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
     // Text input
     var input by remember { mutableStateOf("") }
+
+    // ✅ NEW: chat photo/video attachment picker (NO PickVisualMediaRequest)
+    var showChatMediaChoice by remember { mutableStateOf(false) }
+
+    val chatPickMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            val type = if (mime.startsWith("video")) ChatMediaType.VIDEO else ChatMediaType.IMAGE
+
+            val localId = nextId()
+            messages = messages + ChatMessage(
+                id = localId,
+                fromMe = true,
+                text = "",
+                time = nowTime(),
+                mediaUri = uri,
+                mediaType = type,
+                sync = MessageSync.SENT
+            )
+        }
+    }
 
     // Voice recording/playback
     var isRecording by remember { mutableStateOf(false) }
@@ -963,6 +1023,36 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         }
     }
 
+    if (showChatMediaChoice) {
+        AlertDialog(
+            onDismissRequest = { showChatMediaChoice = false },
+            title = { Text("Attach") },
+            text = { Text("Attach a photo or a video to this chat.") },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showChatMediaChoice = false
+                            chatPickMediaLauncher.launch("image/*")
+                        }
+                    ) { Text("Photo") }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    TextButton(
+                        onClick = {
+                            showChatMediaChoice = false
+                            chatPickMediaLauncher.launch("video/*")
+                        }
+                    ) { Text("Video") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChatMediaChoice = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             modifier = Modifier.statusBarsPadding(),
@@ -1007,7 +1097,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         ) {
             itemsIndexed(
                 items = messages,
-                // ✅ prevents disappearing when ids collide
                 key = { index, m -> "${m.id}_${m.time}_${m.senderId ?: 0}_$index" }
             ) { index, message ->
                 val prev = messages.getOrNull(index - 1)
@@ -1021,9 +1110,23 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     playbackPositionSec = if (isPlayingMsg) playbackPositionSec else null,
                     onPlayVoice = { playVoice(message) },
                     onStopVoice = { stopPlayback() },
+                    onOpenMedia = { uri ->
+                        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime ?: "*/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, "No app found to open this", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Could not open attachment", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onRetrySend = {
                         // Retry text
-                        if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath == null) {
+                        if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath == null && message.mediaUri == null) {
                             val retryId = message.id
                             markMessageSync(retryId, MessageSync.PENDING)
 
@@ -1067,9 +1170,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         ) {
             OutlinedTextField(
                 value = input,
-                // ✅ Enter-to-send:
-                // - IME Send/Done triggers sendText()
-                // - newline fallback for emulators that inject '\n'
                 onValueChange = { newValue ->
                     if (newValue.contains('\n')) {
                         val cleaned = newValue.replace("\n", "").trim()
@@ -1091,6 +1191,11 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
             )
 
             Spacer(Modifier.width(8.dp))
+
+            // ✅ NEW attach button for photo/video (1:1 + group)
+            IconButton(onClick = { showChatMediaChoice = true }) {
+                Icon(Icons.Filled.AttachFile, contentDescription = "Attach photo/video")
+            }
 
             IconButton(onClick = { sendText() }) {
                 Icon(Icons.Filled.Send, contentDescription = "Send")
@@ -1144,6 +1249,7 @@ fun MessageBubble(
     playbackPositionSec: Int? = null,
     onPlayVoice: (() -> Unit)? = null,
     onStopVoice: (() -> Unit)? = null,
+    onOpenMedia: ((Uri) -> Unit)? = null,
     onRetrySend: (() -> Unit)? = null
 ) {
     if (message.isSystem) {
@@ -1170,6 +1276,49 @@ fun MessageBubble(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 12.dp, bottom = 2.dp)
         )
+    }
+
+    // ✅ NEW: media attachments (image/video)
+    if (message.mediaUri != null && message.mediaType != null) {
+        val label = if (message.mediaType == ChatMediaType.VIDEO) "Video attached" else "Photo attached"
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
+        ) {
+            Surface(
+                color = if (message.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.clickable { onOpenMedia?.invoke(message.mediaUri) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 260.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Tap to open",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = message.time,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f)
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
     }
 
     // Voice
@@ -1433,7 +1582,6 @@ fun SettingsScreen() {
 
             scope.launch(Dispatchers.IO) {
                 val ok = try {
-                    // minimal "ping"
                     PixQApi.getMessages(0)
                     true
                 } catch (_: Exception) {
