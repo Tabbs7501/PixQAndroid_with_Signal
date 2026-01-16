@@ -171,7 +171,7 @@ private val sampleConversations = listOf(
 enum class MessageSync { SENT, PENDING, FAILED }
 
 // Chat media type (for 1:1 + group attachments)
-enum class ChatMediaType { IMAGE, VIDEO }
+enum class ChatMediaType { IMAGE, VIDEO, FILE }
 
 data class ChatMessage(
     val id: Int,
@@ -185,9 +185,10 @@ data class ChatMessage(
     val senderId: Int? = null,
     val senderName: String? = null,
 
-    // ✅ NEW: photo/video attachments (local-only for now)
+    // ✅ photo/video/file attachments (local-only for now)
     val mediaUri: Uri? = null,
-    val mediaType: ChatMediaType? = null
+    val mediaType: ChatMediaType? = null,
+    val mediaName: String? = null
 )
 
 private val baseSampleMessages = listOf(
@@ -709,6 +710,16 @@ fun ChatRow(conversation: Conversation, onClick: () -> Unit) {
 // Chat Thread
 // ----------------------------
 
+fun getDisplayNameForUri(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            c.moveToFirst()
+            if (idx >= 0) c.getString(idx) else null
+        }
+    }.getOrNull()
+}
+
 @Composable
 fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -780,7 +791,7 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     // Text input
     var input by remember { mutableStateOf("") }
 
-    // ✅ NEW: chat photo/video attachment picker (NO PickVisualMediaRequest)
+    // ✅ Attach menu (photo/video/file)
     var showChatMediaChoice by remember { mutableStateOf(false) }
 
     val chatPickMediaLauncher = rememberLauncherForActivityResult(
@@ -798,6 +809,33 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 time = nowTime(),
                 mediaUri = uri,
                 mediaType = type,
+                sync = MessageSync.SENT
+            )
+        }
+    }
+
+    val chatPickFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+
+            val name = getDisplayNameForUri(context, uri) ?: uri.lastPathSegment ?: "File"
+
+            val localId = nextId()
+            messages = messages + ChatMessage(
+                id = localId,
+                fromMe = true,
+                text = "",
+                time = nowTime(),
+                mediaUri = uri,
+                mediaType = ChatMediaType.FILE,
+                mediaName = name,
                 sync = MessageSync.SENT
             )
         }
@@ -1027,7 +1065,7 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { showChatMediaChoice = false },
             title = { Text("Attach") },
-            text = { Text("Attach a photo or a video to this chat.") },
+            text = { Text("Attach a photo, video, or file to this chat.") },
             confirmButton = {
                 Row {
                     TextButton(
@@ -1045,6 +1083,15 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                             chatPickMediaLauncher.launch("video/*")
                         }
                     ) { Text("Video") }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    TextButton(
+                        onClick = {
+                            showChatMediaChoice = false
+                            chatPickFileLauncher.launch(arrayOf("*/*"))
+                        }
+                    ) { Text("File") }
                 }
             },
             dismissButton = {
@@ -1192,15 +1239,12 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
             Spacer(Modifier.width(8.dp))
 
-            // ✅ NEW attach button for photo/video (1:1 + group)
+            // ✅ Paperclip opens Photo/Video/File menu (1:1 + group)
             IconButton(onClick = { showChatMediaChoice = true }) {
-                Icon(Icons.Filled.AttachFile, contentDescription = "Attach photo/video")
+                Icon(Icons.Filled.AttachFile, contentDescription = "Attach")
             }
 
-            IconButton(onClick = { sendText() }) {
-                Icon(Icons.Filled.Send, contentDescription = "Send")
-            }
-
+            // Voice record button
             IconButton(
                 onClick = {
                     if (isRecording) stopRecordingAndSaveMessage()
@@ -1211,6 +1255,11 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                     imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
                     contentDescription = if (isRecording) "Stop recording" else "Record voice Pix"
                 )
+            }
+
+            // ✅ Send arrow moved to the end (after attach + voice)
+            IconButton(onClick = { sendText() }) {
+                Icon(Icons.Filled.Send, contentDescription = "Send")
             }
         }
 
@@ -1278,9 +1327,19 @@ fun MessageBubble(
         )
     }
 
-    // ✅ NEW: media attachments (image/video)
+    // ✅ media/file attachments
     if (message.mediaUri != null && message.mediaType != null) {
-        val label = if (message.mediaType == ChatMediaType.VIDEO) "Video attached" else "Photo attached"
+        val label = when (message.mediaType) {
+            ChatMediaType.VIDEO -> "Video attached"
+            ChatMediaType.IMAGE -> "Photo attached"
+            ChatMediaType.FILE -> "File attached"
+        }
+
+        val subtitle = if (message.mediaType == ChatMediaType.FILE) {
+            message.mediaName ?: "Tap to open"
+        } else {
+            "Tap to open"
+        }
 
         Row(
             Modifier.fillMaxWidth(),
@@ -1303,7 +1362,7 @@ fun MessageBubble(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Tap to open",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (message.fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
                         else MaterialTheme.colorScheme.onSurfaceVariant
