@@ -2,6 +2,8 @@
 
 package com.example.pixqandroid
 
+import com.example.pixqandroid.data.chat.PlaceholderChatRepository
+
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -23,6 +25,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +47,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,8 +57,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
@@ -76,19 +92,26 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.pixqandroid.ui.theme.PixQAndroidTheme
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -224,6 +247,17 @@ class MainActivity : ComponentActivity() {
 // ----------------------------
 // App wrapper
 // ----------------------------
+private fun ensureUserProfile() {
+    val user = FirebaseAuth.getInstance().currentUser ?: return
+    val uid = user.uid
+
+    val displayName =
+        user.email?.substringBefore("@")
+            ?: "User-" + uid.take(4)
+
+    val usersRef = FirebaseDatabase.getInstance().getReference("users").child(uid)
+    usersRef.child("displayName").setValue(displayName)
+}
 
 @Composable
 fun PixQApp() {
@@ -361,7 +395,6 @@ fun PostCard(post: Post) {
 
             Spacer(Modifier.height(12.dp))
 
-            // ✅ Updated noticeboard text in the middle of the square
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -397,18 +430,14 @@ fun PostComposerDialog(
 
     var text by remember { mutableStateOf("") }
 
-    // ✅ NEW: photo/video attachment state (REAL picker, not a tick)
     var selectedMediaUri by remember { mutableStateOf<Uri?>(null) }
     var selectedMediaLabel by remember { mutableStateOf<String?>(null) }
 
-    // ✅ existing: file attachment state
     var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
     var selectedFileName by remember { mutableStateOf<String?>(null) }
 
-    // Which media type user wants to pick
     var showMediaChoice by remember { mutableStateOf(false) }
 
-    // ✅ Photo/video picker using GetContent (works without PickVisualMediaRequest)
     val pickMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -419,7 +448,6 @@ fun PostComposerDialog(
         }
     }
 
-    // ✅ File picker
     val pickFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -551,7 +579,6 @@ fun PostComposerDialog(
                         return@TextButton
                     }
 
-                    // ✅ No backend changes yet: add tags into the post text
                     val mediaTag = selectedMediaLabel?.let { "\n📷 $it" } ?: ""
                     val fileTag = selectedFileName?.let { "\n📎 $it" } ?: ""
                     onPost(t + mediaTag + fileTag)
@@ -735,6 +762,65 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val typingRepo = remember { TypingSignalRepository() }
+    val firebaseUid = remember { FirebaseAuth.getInstance().currentUser?.uid }
+
+    val conversationKey = remember(conversation.id) { conversation.id.toString() }
+
+    var typingUsers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val uidToName = remember { mutableStateMapOf<String, String>() }
+
+    val typingNames by remember(typingUsers, uidToName) {
+        derivedStateOf {
+            typingUsers
+                .toList()
+                .map { uid -> uidToName[uid] ?: "Unknown" }
+                .sorted()
+        }
+    }
+
+    val typingText by remember(typingNames) {
+        derivedStateOf { buildTypingText(typingNames) }
+    }
+
+    DisposableEffect(conversationKey) {
+        val listener = typingRepo.listenForTyping(
+            conversationId = conversationKey,
+            onUpdate = { users ->
+                typingUsers = users.filter { it != firebaseUid }.toSet()
+            }
+        )
+
+        onDispose {
+            typingRepo.stopListeningForTyping(conversationKey, listener)
+        }
+    }
+
+    val usersRef = remember { FirebaseDatabase.getInstance().getReference("users") }
+
+    DisposableEffect(typingUsers) {
+        val listeners = mutableMapOf<String, ValueEventListener>()
+
+        typingUsers.forEach { uid ->
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val name = snapshot.child("displayName").getValue(String::class.java)
+                        ?: "Unknown"
+                    uidToName[uid] = name
+                }
+                override fun onCancelled(error: DatabaseError) {}
+            }
+
+            usersRef.child(uid).addValueEventListener(listener)
+            listeners[uid] = listener
+        }
+
+        onDispose {
+            listeners.forEach { (uid, listener) ->
+                usersRef.child(uid).removeEventListener(listener)
+            }
+        }
+    }
 
     val sampleGroupMessages = remember {
         listOf(
@@ -749,15 +835,20 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         mutableStateOf(if (conversation.isGroup) sampleGroupMessages else baseSampleMessages)
     }
 
-    // ✅ view-once send mode controlled in Settings (global, local-only)
     val sendViewOnce = PixQSettings.disappearingMessagesEnabled
 
-    // ✅ local-only disappearance: remove message from list
     fun consumeViewOnceMessage(messageId: Int) {
-        // ✅ delete ONLY the specific message
         messages = messages.filterNot { it.id == messageId }
     }
 
+    fun setMyTyping(isTyping: Boolean) {
+        val uid = firebaseUid ?: return
+        typingRepo.setTyping(
+            conversationId = conversationKey,
+            userId = uid,
+            isTyping = isTyping
+        )
+    }
 
     fun resolveGroupNames(list: List<ChatMessage>): List<ChatMessage> {
         if (!conversation.isGroup) return list
@@ -777,28 +868,22 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         return fmt.format(Date())
     }
 
-    // Load from backend WITHOUT nuking local state (keeps local text/voice/media)
     LaunchedEffect(conversation.id) {
         scope.launch(Dispatchers.IO) {
             try {
                 val loaded = PixQApi.getMessages(conversation.id)
-
-                // ✅ If backend returns empty, DO NOT touch UI state
                 if (loaded.isEmpty()) {
                     Log.w("ChatThreadScreen", "getMessages empty for convo=${conversation.id}; keeping existing")
                     return@launch
                 }
 
                 val fixed = resolveGroupNames(loaded)
-
-                // ✅ If fixing results in empty, DO NOT touch UI state
                 if (fixed.isEmpty()) {
                     Log.w("ChatThreadScreen", "fixed empty for convo=${conversation.id}; keeping existing")
                     return@launch
                 }
 
                 withContext(Dispatchers.Main) {
-                    // ✅ KEY FIX: merge ALL local messages not present in backend
                     val merged = fixed.toMutableList()
 
                     fun sig(m: ChatMessage): String =
@@ -815,7 +900,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
                     val backendSigs = fixed.map { sig(it) }.toHashSet()
 
-                    // Keep any local messages (text/voice/media) that backend doesn't have yet
                     messages.forEach { local ->
                         if (!backendSigs.contains(sig(local))) {
                             merged.add(local)
@@ -830,14 +914,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         }
     }
 
-
-
-
-
-    // Text input
     var input by remember { mutableStateOf("") }
 
-    // ✅ Attach menu (photo/video/file)
     var showChatMediaChoice by remember { mutableStateOf(false) }
 
     val chatPickMediaLauncher = rememberLauncherForActivityResult(
@@ -889,13 +967,14 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         }
     }
 
-    // Voice recording/playback
     var isRecording by remember { mutableStateOf(false) }
     var recordingFilePath by remember { mutableStateOf<String?>(null) }
     var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordingStartMs by remember { mutableStateOf<Long?>(null) }
 
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playNonce by remember { mutableStateOf(0L) }
+
     var currentlyPlayingId by remember { mutableStateOf<Int?>(null) }
     var playbackPositionSec by remember { mutableStateOf(0) }
 
@@ -973,15 +1052,19 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
     suspend fun sendVoice(localId: Int, path: String, durationSec: Int, time: String): Boolean {
         return try {
-            val filename = PixQApi.uploadAudio(File(path))
+            val chatRepo = PlaceholderChatRepository()
+
+            val filename = chatRepo.uploadAudio(File(path))
+
             if (filename.isNullOrBlank()) false
-            else PixQApi.sendVoiceMessage(
+            else chatRepo.sendVoiceMessage(
                 conversationId = conversation.id,
                 fromMe = true,
                 voiceFilename = filename,
                 durationSec = durationSec,
                 time = time
             )
+
         } catch (e: Exception) {
             Log.e(TAG_REC, "voice upload/send failed", e)
             false
@@ -1037,46 +1120,115 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
     }
 
     fun stopPlayback() {
+        playNonce += 1
+        try { mediaPlayer?.setOnPreparedListener(null) } catch (_: Exception) {}
+        try { mediaPlayer?.setOnCompletionListener(null) } catch (_: Exception) {}
+        try { mediaPlayer?.setOnErrorListener(null) } catch (_: Exception) {}
+
         try { mediaPlayer?.stop() } catch (_: Exception) {}
-        mediaPlayer?.release()
+        try { mediaPlayer?.release() } catch (_: Exception) {}
+
         mediaPlayer = null
         currentlyPlayingId = null
         playbackPositionSec = 0
     }
 
     fun playVoice(message: ChatMessage) {
-        val path = message.audioPath ?: return
+        val raw = message.audioPath ?: return
         stopPlayback()
+
+        val myNonce = playNonce + 1
+        playNonce = myNonce
+
+        val localFile = File(raw)
+
+        val dataSource: String? = when {
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            localFile.exists() -> localFile.absolutePath
+            raw.startsWith("/") -> null
+            else -> {
+                val base = PixQApi.BASE_URL.trimEnd('/')
+                "$base/uploads/audio/$raw"
+            }
+        }
+
+        if (dataSource.isNullOrBlank()) {
+            Toast.makeText(context, "Voice file not found", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         try {
             val player = MediaPlayer().apply {
-                setDataSource(path)
-                prepare()
-                start()
-                setOnCompletionListener {
-                    it.release()
+                setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+
+                setDataSource(dataSource)
+
+                setOnPreparedListener { mp ->
+                    if (playNonce != myNonce) {
+                        try { mp.release() } catch (_: Exception) {}
+                        return@setOnPreparedListener
+                    }
+
+                    mp.start()
+                    mediaPlayer = mp
+                    currentlyPlayingId = message.id
+                    playbackPositionSec = 0
+                }
+
+                setOnCompletionListener { mp ->
+                    if (playNonce != myNonce) {
+                        try { mp.release() } catch (_: Exception) {}
+                        return@setOnCompletionListener
+                    }
+
+                    try { mp.release() } catch (_: Exception) {}
                     if (currentlyPlayingId == message.id) currentlyPlayingId = null
                     mediaPlayer = null
                     playbackPositionSec = 0
 
-                    // ✅ consume view-once voice AFTER it finishes playing
                     if (message.viewOnce) {
                         consumeViewOnceMessage(message.id)
                     }
                 }
+
+                setOnErrorListener { mp, what, extra ->
+                    if (playNonce != myNonce) {
+                        try { mp.release() } catch (_: Exception) {}
+                        return@setOnErrorListener true
+                    }
+
+                    Log.e("PixQVoice", "MediaPlayer error what=$what extra=$extra source=$dataSource")
+                    try { mp.release() } catch (_: Exception) {}
+                    if (currentlyPlayingId == message.id) currentlyPlayingId = null
+                    mediaPlayer = null
+                    playbackPositionSec = 0
+                    true
+                }
+
+                prepareAsync()
             }
+
             mediaPlayer = player
-            currentlyPlayingId = message.id
-            playbackPositionSec = 0
-        } catch (_: Exception) {
+
+        } catch (e: Exception) {
+            Log.e("PixQVoice", "playVoice failed source=$dataSource", e)
             stopPlayback()
+            Toast.makeText(context, "Could not play voice message", Toast.LENGTH_SHORT).show()
         }
     }
 
     LaunchedEffect(currentlyPlayingId, mediaPlayer) {
-        while (currentlyPlayingId != null && mediaPlayer?.isPlaying == true) {
-            val posMs = try { mediaPlayer?.currentPosition ?: 0 } catch (_: Exception) { 0 }
-            playbackPositionSec = posMs / 1000
-            delay(250L)
+        while (currentlyPlayingId != null) {
+            val mp = mediaPlayer ?: break
+            if (mp.isPlaying) {
+                playbackPositionSec = mp.currentPosition / 1000
+            }
+            delay(250)
         }
     }
 
@@ -1092,6 +1244,7 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
         val t = input.trim()
         if (t.isBlank()) return
         input = ""
+        val chatRepo = PlaceholderChatRepository()
 
         val localId = nextId()
         val msg = ChatMessage(
@@ -1106,7 +1259,12 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
 
         scope.launch(Dispatchers.IO) {
             val ok = try {
-                PixQApi.sendTextMessage(conversation.id, true, t, msg.time)
+                chatRepo.sendTextMessage(
+                    conversationId = conversation.id,
+                    fromMe = true,
+                    text = t,
+                    time = msg.time
+                )
             } catch (_: Exception) {
                 false
             }
@@ -1187,8 +1345,15 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 ) { Text("Nudge") }
             }
         )
+
         val fallback = if (conversation.isGroup) sampleGroupMessages else baseSampleMessages
         val renderMessages = if (messages.isEmpty()) fallback else messages
+
+        LaunchedEffect(renderMessages.size, conversation.id) {
+            if (renderMessages.isNotEmpty()) {
+                listState.animateScrollToItem(renderMessages.lastIndex)
+            }
+        }
 
         LazyColumn(
             state = listState,
@@ -1204,11 +1369,8 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                 key = { index, m ->
                     "${conversation.id}_${m.id}_${m.time}_${m.senderId ?: 0}_${m.mediaUri ?: ""}_${m.audioPath ?: ""}_$index"
                 }
-
-            )
-            { index, message ->
+            ) { index, message ->
                 val prev = renderMessages.getOrNull(index - 1)
-
                 val isPlayingMsg = (currentlyPlayingId == message.id)
 
                 MessageBubble(
@@ -1227,8 +1389,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                         }
                         try {
                             context.startActivity(intent)
-
-                            // ✅ consume view-once attachments immediately when opened
                             if (message.viewOnce) {
                                 consumeViewOnceMessage(message.id)
                             }
@@ -1239,7 +1399,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                         }
                     },
                     onRetrySend = {
-                        // Retry text
                         if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath == null && message.mediaUri == null) {
                             val retryId = message.id
                             markMessageSync(retryId, MessageSync.PENDING)
@@ -1256,7 +1415,6 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                             }
                         }
 
-                        // Retry voice
                         if (message.fromMe && message.sync == MessageSync.FAILED && message.audioPath != null) {
                             val retryId = message.id
                             val path = message.audioPath
@@ -1271,64 +1429,146 @@ fun ChatThreadScreen(conversation: Conversation, onBack: () -> Unit) {
                             }
                         }
                     },
-                    // ✅ critical: allows view-once text to delete itself on Close
                     onConsumeViewOnce = { consumeViewOnceMessage(message.id) }
                 )
             }
         }
 
-        // input row
+        if (typingText.isNotBlank()) {
+            Text(
+                text = typingText,
+                modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // ✅ Messenger-style input row that stays ABOVE keyboard
+        var composerFocused by remember { mutableStateOf(false) }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(8.dp),
+                .imePadding() // ✅ prevents keyboard overlap
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { newValue ->
-                    if (newValue.contains('\n')) {
-                        val cleaned = newValue.replace("\n", "").trim()
-                        input = cleaned
-                        if (cleaned.isNotBlank()) sendText()
-                        input = ""
-                    } else {
-                        input = newValue
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Type a message…") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = { sendText() },
-                    onDone = { sendText() }
-                )
-            )
+
+            // ✅ Smaller attach button (matches bar height)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                tonalElevation = 0.dp,
+                modifier = Modifier.size(40.dp)
+            ) {
+                IconButton(onClick = { showChatMediaChoice = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.AttachFile,
+                        contentDescription = "Attach",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             Spacer(Modifier.width(8.dp))
 
-            // ✅ Paperclip opens Photo/Video/File menu (1:1 + group)
-            IconButton(onClick = { showChatMediaChoice = true }) {
-                Icon(Icons.Filled.AttachFile, contentDescription = "Attach")
-            }
-
-            // Voice record button
-            IconButton(
-                onClick = {
-                    if (isRecording) stopRecordingAndSaveMessage()
-                    else attemptStartRecording()
-                }
+            // ✅ Message pill (Messenger-ish)
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                tonalElevation = 0.dp
             ) {
-                Icon(
-                    imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
-                    contentDescription = if (isRecording) "Stop recording" else "Record voice Pix"
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { newValue ->
+                            // allow enter-to-send if keyboard inserts newline
+                            if (newValue.contains("\n")) {
+                                val cleaned = newValue.replace("\n", "").trim()
+                                if (cleaned.isNotBlank()) {
+                                    input = cleaned
+                                    sendText()
+                                }
+                                input = ""
+                                setMyTyping(false)
+                            } else {
+                                input = newValue
+                                setMyTyping(newValue.isNotBlank())
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { composerFocused = it.isFocused },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        decorationBox = { inner ->
+                            if (input.isBlank()) {
+                                Text(
+                                    text = if (composerFocused) "Type a message..." else "Message",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
             }
 
-            // ✅ Send arrow moved to the end (after attach + voice)
-            IconButton(onClick = { sendText() }) {
-                Icon(Icons.Filled.Send, contentDescription = "Send")
+            Spacer(Modifier.width(8.dp))
+
+            // Mic button (only when input empty)
+            AnimatedVisibility(
+                visible = input.isBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                IconButton(
+                    onClick = {
+                        if (isRecording) stopRecordingAndSaveMessage()
+                        else attemptStartRecording()
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = "Voice"
+                    )
+                }
+            }
+
+            // Send button (only when text exists)
+            AnimatedVisibility(
+                visible = input.isNotBlank(),
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    tonalElevation = 2.dp
+                ) {
+                    IconButton(
+                        onClick = { sendText() },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Send,
+                            contentDescription = "Send",
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
             }
         }
 
@@ -1369,7 +1609,6 @@ fun MessageBubble(
     onStopVoice: (() -> Unit)? = null,
     onOpenMedia: ((Uri) -> Unit)? = null,
     onRetrySend: (() -> Unit)? = null,
-    // ✅ view-once consumption callback (used by view-once text Close)
     onConsumeViewOnce: (() -> Unit)? = null
 ) {
     if (message.isSystem) {
@@ -1398,7 +1637,6 @@ fun MessageBubble(
         )
     }
 
-    // ✅ media/file attachments
     if (message.mediaUri != null && message.mediaType != null) {
         val label = when (message.mediaType) {
             ChatMediaType.VIDEO -> "Video attached"
@@ -1462,7 +1700,6 @@ fun MessageBubble(
         return
     }
 
-    // Voice
     if (message.audioPath != null) {
         val durationText = when {
             isPlaying && playbackPositionSec != null -> formatDuration(playbackPositionSec)
@@ -1566,13 +1803,10 @@ fun MessageBubble(
         return
     }
 
-    // Text
-    // ✅ view-once text: INLINE reveal then Close consumes (deletes) it
     if (message.viewOnce) {
         var revealed by remember(message.id) { mutableStateOf(false) }
         var consumed by remember(message.id) { mutableStateOf(false) }
 
-        // ✅ ONLY run timer AFTER user taps
         if (revealed && !consumed) {
             LaunchedEffect(message.id) {
                 delay(3500)
@@ -1632,9 +1866,6 @@ fun MessageBubble(
         return
     }
 
-
-
-    // Normal text
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.fromMe) Arrangement.End else Arrangement.Start
@@ -1750,7 +1981,6 @@ fun ReportDialog(
 
 // --- Nudge: vibrate + sound (top-level) ---
 fun triggerNudge(context: Context) {
-    // Vibrate
     try {
         val vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
             val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -1768,7 +1998,6 @@ fun triggerNudge(context: Context) {
         }
     } catch (_: Exception) {}
 
-    // Sound
     try {
         val mp = MediaPlayer.create(context, R.raw.pixq_nudge)
         mp?.setOnCompletionListener { it.release() }
@@ -1793,7 +2022,6 @@ fun SettingsScreen() {
     var backendStatusText by remember { mutableStateOf("UNKNOWN") }
     var checking by remember { mutableStateOf(false) }
 
-    // Auto-check once
     LaunchedEffect(Unit) {
         if (!checking && backendStatusText == "UNKNOWN") {
             checking = true
@@ -1852,7 +2080,6 @@ fun SettingsScreen() {
             Text("Re-check connection")
         }
 
-        // ✅ NEW: Disappearing messages toggle (global, local-only)
         Spacer(Modifier.height(24.dp))
 
         Text(text = "Chat", style = MaterialTheme.typography.titleMedium)
@@ -1886,5 +2113,49 @@ fun SettingsScreen() {
         ) {
             Text("Log out (placeholder)")
         }
+    }
+}
+
+@Composable
+fun TypingIndicatorText(
+    textPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "typingDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "typingDotsPhase"
+    )
+
+    val dots = when (phase.toInt() % 4) {
+        0 -> ""
+        1 -> "."
+        2 -> ".."
+        else -> "..."
+    }
+
+    Text(
+        text = textPrefix + dots,
+        modifier = modifier
+    )
+}
+
+private fun buildTypingText(names: List<String>): String {
+    val clean = names
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    return when (clean.size) {
+        0 -> ""
+        1 -> "${clean[0]} is typing…"
+        2 -> "${clean[0]} and ${clean[1]} are typing…"
+        3 -> "${clean[0]}, ${clean[1]}, and ${clean[2]} are typing…"
+        else -> "${clean[0]}, ${clean[1]}, and ${clean.size - 2} others are typing…"
     }
 }
