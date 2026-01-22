@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "647004378840",
+    "project_id": "pixq-e622c",
+    "storage_bucket": "pixq-e622c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:647004378840:android:5daae16c23ba31bd8069ad",
+        "android_client_info": {
+          "package_name": "com.example.pixqandroid"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBZKKhNqLSGpnqqI45Z-G5MNqSpRHPe90Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
