@@ -1,57 +1,74 @@
 package com.example.pixqandroid.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+    // Accents
+    primary = PixQTeal,
+    secondary = PixQTealDark,
+    tertiary = PixQGold,
+
+    // ✅ Wallpaper / canvas
+    background = PixQBlack,
+
+    // ✅ Floating cards / sheets
+    surface = PixQDarkSurface,
+    surfaceVariant = PixQDarkSurfaceVariant,
+    outline = PixQDarkOutline,
+
+    // Text / icon colors
+    onPrimary = PixQBlack,
+    onSecondary = PixQBlack,
+    onTertiary = PixQBlack,
+
+    onBackground = PixQDarkOnBackground,
+    onSurface = PixQDarkOnSurface,
+    onSurfaceVariant = PixQDarkOnSurfaceVariant,
+
+    // Optional but helpful for “soft light”
+    inverseSurface = Color(0xFFEDEDED),
+    inverseOnSurface = Color(0xFF111827)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
+    // Accents (still teal/gold, but light UI)
+    primary = PixQTealDark,
+    secondary = PixQTeal,
+    tertiary = PixQGold,
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    background = PixQLightBackground,
+    surface = PixQLightSurface,
+    surfaceVariant = PixQLightSurfaceVariant,
+    outline = PixQLightOutline,
+
+    onPrimary = Color(0xFFFFFFFF),
+    onSecondary = Color(0xFFFFFFFF),
+    onTertiary = Color(0xFF111827),
+
+    onBackground = PixQLightOnBackground,
+    onSurface = PixQLightOnSurface,
+    onSurfaceVariant = PixQLightOnSurfaceVariant
 )
 
 @Composable
 fun PixQAndroidTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false, // keeping behavior stable (no dynamic palette surprises)
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
+    // keep param used to avoid warnings without changing behavior
+    @Suppress("UNUSED_VARIABLE")
+    val unusedDynamicColor = dynamicColor
 
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val scheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = scheme,
         typography = Typography,
         content = content
     )

@@ -1,0 +1,110 @@
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "conversations": {
+      "$convoId": {
+        ".read": "auth != null && data.child('participants').child(auth.uid).exists()",
+        ".write": "auth != null && (data.child('participants').child(auth.uid).exists() || !data.exists())"
+      }
+    },
+    "user_conversations": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null"
+      }
+    },
+    "messages": {
+      "$convoId": {
+        ".read": "auth != null && root.child('conversations').child($convoId).child('participants').child(auth.uid).exists()",
+        ".write": "auth != null && root.child('conversations').child($convoId).child('participants').child(auth.uid).exists()",
+        "$msgId": {
+          ".validate": "newData.hasChildren(['senderUid', 'text', 'timestamp'])"
+        }
+      }
+    },
+    "typing": {
+      "$convoId": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "$uid": {
+          ".validate": "auth.uid == $uid"
+        }
+      }
+    },
+    "friend_requests": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null"
+      }
+    },
+    "presence": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "blocks": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "reports": {
+      ".read": false,
+      ".write": "auth != null",
+      "$reportId": {
+        ".validate": "newData.hasChildren(['reporterUid', 'conversationId', 'reason', 'timestamp'])"
+      }
+    },
+    "posts": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      "$postId": {
+        ".validate": "newData.hasChildren(['authorUid', 'text', 'timestamp'])"
+      }
+    },
+    "prekeys": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "fcm_tokens": {
+      "$uid": {
+        ".read": false,
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "group_links": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+    "pixq_lookup": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+    "readCursors": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    },
+    "dashboards": {
+      "$convoId": {
+        ".read": "auth != null && root.child('conversations').child($convoId).child('participants').child(auth.uid).exists()",
+        ".write": "auth != null && root.child('conversations').child($convoId).child('participants').child(auth.uid).exists()"
+      }
+    },
+    "dashSeen": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        ".write": "auth != null && auth.uid == $uid"
+      }
+    }
+  }
+}
